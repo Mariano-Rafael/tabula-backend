@@ -3,8 +3,10 @@ package com.tabula.tabula_backend.identity;
 import com.jayway.jsonpath.JsonPath;
 import com.tabula.tabula_backend.identity.model.AccountUser;
 import com.tabula.tabula_backend.identity.repository.UserRepository;
+
 import java.util.UUID;
 import javax.sql.DataSource;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -21,7 +23,9 @@ import static org.springframework.security.test.web.servlet.setup.SecurityMockMv
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-/** Explicitly opted-in smoke test. Never runs in the regular isolated test suite. */
+/**
+ * Explicitly opted-in smoke test. Never runs in the regular isolated test suite.
+ */
 @EnabledIfSystemProperty(named = "tabula.mysql.verify", matches = "true")
 @SpringBootTest(properties = {
         "spring.config.location=file:src/main/resources/application.properties",
@@ -31,10 +35,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.main.banner-mode=off"
 })
 class LocalMysqlIdentityTests {
-    @Autowired WebApplicationContext context;
-    @Autowired UserRepository users;
-    @Autowired PasswordEncoder passwords;
-    @Autowired DataSource dataSource;
+    @Autowired
+    WebApplicationContext context;
+    @Autowired
+    UserRepository users;
+    @Autowired
+    PasswordEncoder passwords;
+    @Autowired
+    DataSource dataSource;
 
     @Test
     void realMysqlPersistsAccountsAndAuthenticatesWithCsrf() throws Exception {
@@ -61,16 +69,16 @@ class LocalMysqlIdentityTests {
             MockHttpSession session = (MockHttpSession) initial.getRequest().getSession(false);
             String csrf = JsonPath.read(initial.getResponse().getContentAsString(), "$.token");
             mvc.perform(post("/api/v1/auth/login").session(session).header("X-CSRF-TOKEN", csrf)
-                    .contentType("application/json").content("{\"email\":\"" + adminEmail
-                            + "\",\"password\":\"" + password + "\"}"))
+                            .contentType("application/json").content("{\"email\":\"" + adminEmail
+                                    + "\",\"password\":\"" + password + "\"}"))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.admin").value(true));
 
             MvcResult renewed = mvc.perform(get("/api/v1/auth/csrf").session(session))
                     .andExpect(status().isOk()).andReturn();
             csrf = JsonPath.read(renewed.getResponse().getContentAsString(), "$.token");
             mvc.perform(post("/api/v1/admin/users").session(session).header("X-CSRF-TOKEN", csrf)
-                    .contentType("application/json").content("{\"name\":\"MySQL smoke temporary user\","
-                            + "\"email\":\"" + userEmail + "\",\"password\":\"" + password + "\",\"admin\":false}"))
+                            .contentType("application/json").content("{\"name\":\"MySQL smoke temporary user\","
+                                    + "\"email\":\"" + userEmail + "\",\"password\":\"" + password + "\",\"admin\":false}"))
                     .andExpect(status().isCreated()).andExpect(jsonPath("$.passwordHash").doesNotExist());
             var stored = users.findByEmail(userEmail).orElseThrow();
             assertThat(stored.isAdmin()).isFalse();

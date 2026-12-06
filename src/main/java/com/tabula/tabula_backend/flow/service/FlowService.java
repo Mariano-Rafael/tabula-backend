@@ -30,7 +30,9 @@ public class FlowService {
 
     public VersionView upload(AccountPrincipal actor, String projectId, Upload input, String requestKey) {
         portfolios.requireProjectEditing(actor, projectId);
-        if(input.type()==null || input.json()==null) throw error(HttpStatus.BAD_REQUEST,"INVALID_FLOW_FORMAT","Informe tipo e conteúdo para upload legado.");
+        if (input.type() == null || input.json() == null) {
+            throw error(HttpStatus.BAD_REQUEST, "INVALID_FLOW_FORMAT", "Informe tipo e conteúdo para upload legado.");
+        }
         String key = key(requestKey);
         String checksum = json.validate(input.json(), input.type());
         String hash = json.requestHash(Map.of("operation", "UPLOAD", "name", input.name(), "type", input.type(), "checksum", checksum));
@@ -47,9 +49,11 @@ public class FlowService {
             throw error(HttpStatus.UNPROCESSABLE_ENTITY, "LOCAL_FLOW_IBM_UNSUPPORTED", "Fluxos locais não podem ser importados da IBM.");
         }
         if (input.flowId() != null) {
-            var destination=metadata.editable(actor,input.flowId().toString());
+            var destination = metadata.editable(actor, input.flowId().toString());
             requireLegacy(destination);
-            if(destination.type()==FlowType.LOCAL) throw error(HttpStatus.UNPROCESSABLE_ENTITY, "LOCAL_FLOW_IBM_UNSUPPORTED", "Use importação por versão no editor.");
+            if (destination.type() == FlowType.LOCAL) {
+                throw error(HttpStatus.UNPROCESSABLE_ENTITY, "LOCAL_FLOW_IBM_UNSUPPORTED", "Use importação por versão no editor.");
+            }
         }
         String key = key(requestKey);
         String hash = json.requestHash(Map.of("operation", "IBM", "request", input));
@@ -196,7 +200,9 @@ public class FlowService {
     }
 
     private static void requireLegacy(View flow) {
-        if(flow.editorManaged()) throw error(HttpStatus.GONE,"FLOW_DRAFT_REMOVED","Edite diretamente uma versão do diagrama; este fluxo não usa rascunho.");
+        if (flow.editorManaged()) {
+            throw error(HttpStatus.GONE, "FLOW_DRAFT_REMOVED", "Edite diretamente uma versão do diagrama; este fluxo não usa rascunho.");
+        }
     }
 
     private static FlowException error(HttpStatus status, String code, String detail) {

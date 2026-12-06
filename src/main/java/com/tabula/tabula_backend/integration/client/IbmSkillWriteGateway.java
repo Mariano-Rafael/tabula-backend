@@ -19,6 +19,7 @@ public class IbmSkillWriteGateway {
     public IbmSkillWriteGateway(IbmHttpTransport http, IbmTokenProvider tokens) {
         this(http, tokens, null);
     }
+
     @org.springframework.beans.factory.annotation.Autowired
     public IbmSkillWriteGateway(IbmHttpTransport http, IbmTokenProvider tokens, IbmClientFactory clients) {
         this.http = http;
@@ -40,7 +41,10 @@ public class IbmSkillWriteGateway {
         return "/v2/assistants/" + IbmEndpointPolicy.identifier(b.assistantId()) + "/skills/" + IbmEndpointPolicy.identifier(b.skillId());
     }
 
-    private IbmClientFactory.Clients client(Binding b) { return clients == null ? new IbmClientFactory.Clients(http, tokens) : clients.clients(b.connection()); }
+    private IbmClientFactory.Clients client(Binding b) {
+        return clients == null ? new IbmClientFactory.Clients(http, tokens) : clients.clients(b.connection());
+    }
+
     private Map<String, Object> call(IbmTokenProvider tokens, java.util.function.Supplier<Map<String, Object>> request) {
         try {
             return request.get();

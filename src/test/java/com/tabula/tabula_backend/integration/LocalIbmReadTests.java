@@ -9,7 +9,9 @@ import com.tabula.tabula_backend.integration.service.*;
 import com.tabula.tabula_backend.portfolio.dto.PortfolioDtos;
 import com.tabula.tabula_backend.portfolio.repository.*;
 import com.tabula.tabula_backend.portfolio.service.PortfolioService;
+
 import java.util.*;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -18,7 +20,9 @@ import org.springframework.data.domain.PageRequest;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Explicit local validation: IAM authentication plus GETs only on IBM; temporary local fixtures. */
+/**
+ * Explicit local validation: IAM authentication plus GETs only on IBM; temporary local fixtures.
+ */
 @EnabledIfSystemProperty(named = "tabula.ibm.read.verify", matches = "true")
 @SpringBootTest(properties = {
         "spring.config.location=file:src/main/resources/application.properties", "app.bootstrap-admin.enabled=false",
@@ -26,16 +30,26 @@ import static org.assertj.core.api.Assertions.assertThat;
         "logging.level.root=ERROR", "spring.main.banner-mode=off"
 })
 class LocalIbmReadTests {
-    @Autowired IbmSettings settings;
-    @Autowired IntegrationService integrations;
-    @Autowired ConnectionTestService connections;
-    @Autowired PortfolioService portfolios;
-    @Autowired UserRepository users;
-    @Autowired PortfolioRepository portfolioRepository;
-    @Autowired PortfolioMemberRepository members;
-    @Autowired ProjectRepository projects;
-    @Autowired IbmIntegrationRepository integrationRepository;
-    @Autowired IbmTargetRepository targetRepository;
+    @Autowired
+    IbmSettings settings;
+    @Autowired
+    IntegrationService integrations;
+    @Autowired
+    ConnectionTestService connections;
+    @Autowired
+    PortfolioService portfolios;
+    @Autowired
+    UserRepository users;
+    @Autowired
+    PortfolioRepository portfolioRepository;
+    @Autowired
+    PortfolioMemberRepository members;
+    @Autowired
+    ProjectRepository projects;
+    @Autowired
+    IbmIntegrationRepository integrationRepository;
+    @Autowired
+    IbmTargetRepository targetRepository;
 
     @Test
     void configuredIbmResourcesCanBeReadWithoutRemoteMutations() {
@@ -65,9 +79,15 @@ class LocalIbmReadTests {
             assertThat(results.subList(1, results.size()).stream().allMatch(ProbeResult::successful))
                     .as("All configured target reads pass; inspect sanitized check codes").isTrue();
         } finally {
-            if (projectId != null) { targetRepository.deleteAll(targetRepository.findByProjectId(projectId, PageRequest.of(0, 100)).getContent()); }
-            if (integrationId != null) { integrationRepository.deleteById(integrationId); }
-            if (projectId != null) { projects.deleteById(projectId); }
+            if (projectId != null) {
+                targetRepository.deleteAll(targetRepository.findByProjectId(projectId, PageRequest.of(0, 100)).getContent());
+            }
+            if (integrationId != null) {
+                integrationRepository.deleteById(integrationId);
+            }
+            if (projectId != null) {
+                projects.deleteById(projectId);
+            }
             if (portfolioId != null) {
                 members.deleteAll(members.findByPortfolioId(portfolioId, PageRequest.of(0, 100)).getContent());
                 portfolioRepository.deleteById(portfolioId);
@@ -76,6 +96,7 @@ class LocalIbmReadTests {
         }
         assertThat(users.existsById(admin.getId())).isFalse();
     }
+
     private static void report(String scope, ProbeResult result) {
         for (var check : result.checks()) {
             // Only fixed scope/resource/status/code strings: no IDs, names, URLs, tokens or raw IBM content.

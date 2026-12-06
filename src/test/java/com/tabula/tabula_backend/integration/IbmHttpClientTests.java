@@ -3,7 +3,9 @@ package com.tabula.tabula_backend.integration;
 import com.tabula.tabula_backend.integration.client.*;
 import com.tabula.tabula_backend.integration.config.IbmSettings;
 import com.tabula.tabula_backend.integration.service.IntegrationException;
+
 import java.time.Instant;
+
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -54,7 +56,8 @@ class IbmHttpClientTests {
 
     @Test
     void versionedReadClientsUseDocumentedPathsAndBearerAuthentication() {
-        String[] paths = {"/v1/workspaces?version=2021-11-27&page_limit=1", "/v1/workspaces/workspace?version=2021-11-27",
+        String[] paths = {
+                "/v1/workspaces?version=2021-11-27&page_limit=1", "/v1/workspaces/workspace?version=2021-11-27",
                 "/v2/assistants?version=2024-08-25&page_limit=1",
                 "/v2/assistants/assistant/environments/environment?version=2024-08-25",
                 "/v2/assistants/assistant/skills/skill?version=2024-08-25"};
@@ -85,7 +88,8 @@ class IbmHttpClientTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"http://api.us-south.assistant.watson.cloud.ibm.com", "https://localhost/instances/test",
+    @ValueSource(strings = {
+            "http://api.us-south.assistant.watson.cloud.ibm.com", "https://localhost/instances/test",
             "https://api.us-south.assistant.watson.cloud.ibm.com.evil.test", "https://api.us-south.assistant.watson.cloud.ibm.com/instances/test?redirect=x",
             "https://user:pass@api.us-south.assistant.watson.cloud.ibm.com/instances/test", "https://127.0.0.1/instances/test"})
     void unsafeEndpointsAreRejectedBeforeIam(String endpoint) {
@@ -132,7 +136,9 @@ class IbmHttpClientTests {
     @Test
     void timeoutsAndInvalidTokensHaveStableErrors() {
         server.expect(requestTo(BASE + "/v1/workspaces?version=2021-11-27&page_limit=1"))
-                .andRespond(request -> { throw new java.net.SocketTimeoutException("sensitive detail"); });
+                .andRespond(request -> {
+                    throw new java.net.SocketTimeoutException("sensitive detail");
+                });
         server.expect(requestTo("https://iam.cloud.ibm.com/identity/token"))
                 .andRespond(withSuccess("{\"access_token\":\"fake-token\",\"expiration\":1}", MediaType.APPLICATION_JSON));
         assertThatThrownBy(() -> new IbmV1ReadClient(http).probe("2021-11-27", "fake-token"))

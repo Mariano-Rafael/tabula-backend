@@ -55,6 +55,7 @@ public class IntegrationController {
     public void deactivate(@AuthenticationPrincipal AccountPrincipal actor, @PathVariable UUID id) {
         service.update(actor, id.toString(), new UpdateIntegration(null, false));
     }
+
     @PutMapping("/integrations/{id}/credentials")
     public IntegrationView rotateCredential(@AuthenticationPrincipal AccountPrincipal actor, @PathVariable UUID id, @Valid @RequestBody RotateCredential input) {
         return service.rotateCredential(actor, id.toString(), input);

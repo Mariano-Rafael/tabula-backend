@@ -12,8 +12,10 @@ import com.tabula.tabula_backend.portfolio.dto.PortfolioDtos;
 import com.tabula.tabula_backend.portfolio.model.PortfolioRole;
 import com.tabula.tabula_backend.portfolio.repository.*;
 import com.tabula.tabula_backend.portfolio.service.PortfolioService;
+
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -40,36 +42,65 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 class FlowModuleTests {
     private static final String RAW = "{\"type\":\"dialog\",\"workspace\":{\"dialog_nodes\":[]},\"unknown\":{\"$key.with.dot\":null,\"decimal\":1234567890.1234567890123456789}}";
-    @Autowired WebApplicationContext context;
-    @Autowired UserRepository users;
-    @Autowired PortfolioRepository portfolioRepository;
-    @Autowired PortfolioMemberRepository members;
-    @Autowired ProjectRepository projects;
-    @Autowired IbmIntegrationRepository integrationRepository;
-    @Autowired IbmTargetRepository targets;
-    @Autowired FlowRepository flows;
-    @Autowired FlowVersionRepository versions;
-    @Autowired FlowWriteRepository outbox;
-    @Autowired PortfolioService portfolios;
-    @Autowired IntegrationService integrations;
-    @Autowired FlowService service;
-    @Autowired FlowMetadataService metadata;
-    @Autowired FlowJsonCodec codec;
-    @Autowired ObjectMapper json;
-    @MockitoBean FlowDocumentStore documents;
-    @MockitoBean IbmFlowExportService ibm;
-    @MockitoBean FlowLayoutStore layouts;
-    @Autowired FlowLayoutService layoutService;
-    @Autowired FlowDiagramService diagrams;
-    @Autowired DialogNodeEditService nodeEdits;
-    @Autowired EditorVersionService editor;
-    @Autowired ClassicDialogTranslator translator;
-    @Autowired org.springframework.jdbc.core.JdbcTemplate sql;
-    @Autowired SkillWriteService writes;
-    @MockitoBean DiagramDocumentStore diagramDocuments;
-    @MockitoBean com.tabula.tabula_backend.integration.repository.SkillWriteDocuments writeDocuments;
-    @MockitoBean com.tabula.tabula_backend.integration.client.IbmSkillWriteGateway writeGateway;
-    private final Map<String,com.tabula.tabula_backend.flow.dto.EditorDtos.Document> editorDocuments=new ConcurrentHashMap<>();
+    @Autowired
+    WebApplicationContext context;
+    @Autowired
+    UserRepository users;
+    @Autowired
+    PortfolioRepository portfolioRepository;
+    @Autowired
+    PortfolioMemberRepository members;
+    @Autowired
+    ProjectRepository projects;
+    @Autowired
+    IbmIntegrationRepository integrationRepository;
+    @Autowired
+    IbmTargetRepository targets;
+    @Autowired
+    FlowRepository flows;
+    @Autowired
+    FlowVersionRepository versions;
+    @Autowired
+    FlowWriteRepository outbox;
+    @Autowired
+    PortfolioService portfolios;
+    @Autowired
+    IntegrationService integrations;
+    @Autowired
+    FlowService service;
+    @Autowired
+    FlowMetadataService metadata;
+    @Autowired
+    FlowJsonCodec codec;
+    @Autowired
+    ObjectMapper json;
+    @MockitoBean
+    FlowDocumentStore documents;
+    @MockitoBean
+    IbmFlowExportService ibm;
+    @MockitoBean
+    FlowLayoutStore layouts;
+    @Autowired
+    FlowLayoutService layoutService;
+    @Autowired
+    FlowDiagramService diagrams;
+    @Autowired
+    DialogNodeEditService nodeEdits;
+    @Autowired
+    EditorVersionService editor;
+    @Autowired
+    ClassicDialogTranslator translator;
+    @Autowired
+    org.springframework.jdbc.core.JdbcTemplate sql;
+    @Autowired
+    SkillWriteService writes;
+    @MockitoBean
+    DiagramDocumentStore diagramDocuments;
+    @MockitoBean
+    com.tabula.tabula_backend.integration.repository.SkillWriteDocuments writeDocuments;
+    @MockitoBean
+    com.tabula.tabula_backend.integration.client.IbmSkillWriteGateway writeGateway;
+    private final Map<String, com.tabula.tabula_backend.flow.dto.EditorDtos.Document> editorDocuments = new ConcurrentHashMap<>();
     private final Map<String, com.tabula.tabula_backend.flow.dto.FlowLayoutDtos.Stored> layoutData = new ConcurrentHashMap<>();
     private final Map<String, Snapshot> stored = new ConcurrentHashMap<>();
     private final Map<String, Draft> drafts = new ConcurrentHashMap<>();
@@ -79,29 +110,43 @@ class FlowModuleTests {
 
     @BeforeEach
     void setup() {
-        cleanup(); stored.clear(); drafts.clear(); layoutData.clear();
+        cleanup();
+        stored.clear();
+        drafts.clear();
+        layoutData.clear();
         editorDocuments.clear();
-        doAnswer(call -> { assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
-            var d=(com.tabula.tabula_backend.flow.dto.EditorDtos.Document)call.getArgument(0); editorDocuments.put(d.id(),d); return null;
+        doAnswer(call -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            var d = (com.tabula.tabula_backend.flow.dto.EditorDtos.Document) call.getArgument(0);
+            editorDocuments.put(d.id(), d);
+            return null;
         }).when(diagramDocuments).put(any());
-        when(diagramDocuments.find(anyString(),anyString())).thenAnswer(call -> Optional.ofNullable(editorDocuments.get(call.getArgument(1))));
+        when(diagramDocuments.find(anyString(), anyString())).thenAnswer(call -> Optional.ofNullable(editorDocuments.get(call.getArgument(1))));
         mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
         when(layouts.find(anyString(), anyString())).thenAnswer(call -> Optional.ofNullable(layoutData.get(call.getArgument(1))));
         when(layouts.save(anyString(), anyString(), nullable(Long.class), anyString(), anyString(), anyString())).thenAnswer(call -> {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
-            String id = call.getArgument(1); Long revision = call.getArgument(2);
+            String id = call.getArgument(1);
+            Long revision = call.getArgument(2);
             var previous = layoutData.get(id);
-            if (revision == null ? previous != null : previous == null || previous.revision() != revision) throw new FlowException(HttpStatus.PRECONDITION_FAILED, "LAYOUT_REVISION_MISMATCH", "Mismatch");
+            if (revision == null ? previous != null : previous == null || previous.revision() != revision) {
+                throw new FlowException(HttpStatus.PRECONDITION_FAILED, "LAYOUT_REVISION_MISMATCH", "Mismatch");
+            }
             var saved = new com.tabula.tabula_backend.flow.dto.FlowLayoutDtos.Stored(id, call.getArgument(0), revision == null ? 1 : revision + 1,
                     call.getArgument(3), call.getArgument(4), call.getArgument(5), java.time.Instant.now().toString());
-            layoutData.put(id, saved); return saved;
+            layoutData.put(id, saved);
+            return saved;
         });
-        owner = user(false); other = user(false); admin = user(true);
+        owner = user(false);
+        other = user(false);
+        admin = user(true);
         portfolioId = portfolios.create(actor(owner), new PortfolioDtos.Create("Test", null)).id();
         projectId = portfolios.createProject(actor(owner), portfolioId, new PortfolioDtos.Create("Project", null)).id();
         doAnswer(call -> {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
-            Snapshot s = call.getArgument(0); stored.putIfAbsent(s.documentId(), s); return null;
+            Snapshot s = call.getArgument(0);
+            stored.putIfAbsent(s.documentId(), s);
+            return null;
         }).when(documents).putSnapshot(any());
         when(documents.snapshot(anyString(), anyString())).thenAnswer(call -> {
             Snapshot s = stored.get(call.getArgument(1));
@@ -109,55 +154,74 @@ class FlowModuleTests {
         });
         when(documents.initializeDraft(anyString(), anyString(), anyString(), anyString())).thenAnswer(call -> {
             var d = new Draft(call.getArgument(0), call.getArgument(1), 1, call.getArgument(3), call.getArgument(2));
-            if (drafts.putIfAbsent(d.flowId(), d) != null) { throw new FlowException(HttpStatus.CONFLICT, "DRAFT_EXISTS", "Already exists"); }
+            if (drafts.putIfAbsent(d.flowId(), d) != null) {
+                throw new FlowException(HttpStatus.CONFLICT, "DRAFT_EXISTS", "Already exists");
+            }
             return d;
         });
         when(documents.draft(anyString(), anyString())).thenAnswer(call -> Optional.ofNullable(drafts.get(call.getArgument(1))));
         when(documents.updateDraft(anyString(), anyString(), anyLong(), anyString(), anyString())).thenAnswer(call -> {
-            String id = call.getArgument(1); long expected = call.getArgument(2);
+            String id = call.getArgument(1);
+            long expected = call.getArgument(2);
             var previous = drafts.get(id);
             if (previous == null || previous.revision() != expected) {
                 throw new FlowException(HttpStatus.PRECONDITION_FAILED, "DRAFT_REVISION_MISMATCH", "Revision mismatch");
             }
-            var d = new Draft(id, call.getArgument(0), expected + 1, call.getArgument(4), call.getArgument(3)); drafts.put(id, d); return d;
+            var d = new Draft(id, call.getArgument(0), expected + 1, call.getArgument(4), call.getArgument(3));
+            drafts.put(id, d);
+            return d;
         });
     }
+
     @AfterEach
     void cleanup() {
-        sql.update("DELETE FROM ibm_skill_write_locks"); sql.update("DELETE FROM ibm_skill_writes");
-        sql.update("DELETE FROM diagram_versions"); sql.update("DELETE FROM diagram_flows");
-        outbox.deleteAll(); versions.deleteAll(); flows.deleteAll(); targets.deleteAll(); integrationRepository.deleteAll();
-        projects.deleteAll(); members.deleteAll(); portfolioRepository.deleteAll(); users.deleteAll();
+        sql.update("DELETE FROM ibm_skill_write_locks");
+        sql.update("DELETE FROM ibm_skill_writes");
+        sql.update("DELETE FROM diagram_versions");
+        sql.update("DELETE FROM diagram_flows");
+        outbox.deleteAll();
+        versions.deleteAll();
+        flows.deleteAll();
+        targets.deleteAll();
+        integrationRepository.deleteAll();
+        projects.deleteAll();
+        members.deleteAll();
+        portfolioRepository.deleteAll();
+        users.deleteAll();
     }
 
     private static final String LAYOUT = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"node_1\",\"position\":{\"x\":12.5,\"y\":-20},\"collapsed\":false}],\"viewport\":{\"x\":0,\"y\":0,\"zoom\":1}}";
 
     private static final String EDITABLE_RAW = """
-        {"type":"dialog","future_skill":{"kept":true},"workspace":{"future_workspace":{"kept":true},"dialog_nodes":[
-          {"dialog_node":"node_1","title":"Original","conditions":"#old","metadata":{"$unknown.key":1234567890.1234567890123456789},
-           "output":{"unknown_output":true,"generic":[
-             {"response_type":"text","selection_policy":"random","values":[{"text":"Old text","future":{"kept":true}},{"text":"Other text"}]},
-             {"response_type":"image","source":"https://example.invalid/image"}]}},
-          {"dialog_node":"node_2","previous_sibling":"node_1","conditions":"true"}
-        ]}}
-        """;
+            {"type":"dialog","future_skill":{"kept":true},"workspace":{"future_workspace":{"kept":true},"dialog_nodes":[
+              {"dialog_node":"node_1","title":"Original","conditions":"#old","metadata":{"$unknown.key":1234567890.1234567890123456789},
+               "output":{"unknown_output":true,"generic":[
+                 {"response_type":"text","selection_policy":"random","values":[{"text":"Old text","future":{"kept":true}},{"text":"Other text"}]},
+                 {"response_type":"image","source":"https://example.invalid/image"}]}},
+              {"dialog_node":"node_2","previous_sibling":"node_1","conditions":"true"}
+            ]}}
+            """;
+
     private VersionView editableDraft(String key) {
         var v = service.upload(actor(owner), projectId, new Upload("Editable", FlowType.DIALOG, EDITABLE_RAW), key);
-        service.startDraft(actor(owner), v.flowId(), v.id()); return v;
+        service.startDraft(actor(owner), v.flowId(), v.id());
+        return v;
     }
-    @Test void visualLayoutNodesRoundTripWithoutChangingDraftOrVersion() throws Exception {
+
+    @Test
+    void visualLayoutNodesRoundTripWithoutChangingDraftOrVersion() throws Exception {
         var v = editableDraft("visual-layout-nodes");
         String url = "/api/v1/flows/" + v.flowId() + "/layout";
         String raw = """
-            {"schemaVersion":1,"nodes":[
-              {"id":"visual:11111111-1111-4111-8111-111111111111","position":{"x":1,"y":2},"visualType":"text"},
-              {"id":"visual:22222222-2222-4222-8222-222222222222","position":{"x":3,"y":4},"visualType":"generative"},
-              {"id":"visual:33333333-3333-4333-8333-333333333333","position":{"x":5,"y":6},"visualType":"options"}
-            ],"viewport":{"x":0,"y":0,"zoom":1}}
-            """;
+                {"schemaVersion":1,"nodes":[
+                  {"id":"visual:11111111-1111-4111-8111-111111111111","position":{"x":1,"y":2},"visualType":"text"},
+                  {"id":"visual:22222222-2222-4222-8222-222222222222","position":{"x":3,"y":4},"visualType":"generative"},
+                  {"id":"visual:33333333-3333-4333-8333-333333333333","position":{"x":5,"y":6},"visualType":"options","generative":true}
+                ],"viewport":{"x":0,"y":0,"zoom":1}}
+                """;
         mvc.perform(put(url).with(as(owner)).with(csrf()).header("If-None-Match", "*").contentType("application/json").content(raw))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.nodes[1].visualType").value("generative"));
-        mvc.perform(get(url).with(as(owner))).andExpect(status().isOk()).andExpect(jsonPath("$.nodes[2].visualType").value("options"));
+        mvc.perform(get(url).with(as(owner))).andExpect(status().isOk()).andExpect(jsonPath("$.nodes[2].visualType").value("options")).andExpect(jsonPath("$.nodes[2].generative").value(true));
         var draft = diagrams.draft(actor(owner), v.flowId());
         var version = diagrams.version(actor(owner), v.id());
         assertThat(draft.nodes().stream().filter(n -> "visual".equals(n.type())).map(n -> n.data().kind())).containsExactlyInAnyOrder("text", "generative", "options");
@@ -168,17 +232,20 @@ class FlowModuleTests {
                 .andExpect(status().isBadRequest());
         mvc.perform(put(url).with(as(owner)).with(csrf()).header("If-Match", "\"layout-1\"").contentType("application/json").content(raw.replace("visual:11111111-1111-4111-8111-111111111111", "dialog:collision")))
                 .andExpect(status().isBadRequest());
+        mvc.perform(put(url).with(as(owner)).with(csrf()).header("If-Match", "\"layout-1\"").contentType("application/json").content(LAYOUT.replace("\"collapsed\":false", "\"generative\":true")))
+                .andExpect(status().isBadRequest());
         verifyNoInteractions(ibm);
     }
 
-    @Test void nodeCommandPreservesUnknownFieldsPrecisionAndOriginalVersion() throws Exception {
+    @Test
+    void nodeCommandPreservesUnknownFieldsPrecisionAndOriginalVersion() throws Exception {
         var v = editableDraft("node-edit-preservation");
         layoutService.save(actor(owner), v.flowId(), null, "*", LAYOUT);
         String body = """
-            {"nodeId":"node_1","title":"Novo titulo","conditions":"#new && @sys-number",
-             "textEdits":[{"responseIndex":0,"valueIndex":0,"text":"Nova resposta"}]}
-            """;
-        mvc.perform(patch("/api/v1/flows/"+v.flowId()+"/draft/dialog-nodes").with(as(owner)).with(csrf()).header("If-Match", "\"1\"").contentType("application/json").content(body))
+                {"nodeId":"node_1","title":"Novo titulo","conditions":"#new && @sys-number",
+                 "textEdits":[{"responseIndex":0,"valueIndex":0,"text":"Nova resposta"}]}
+                """;
+        mvc.perform(patch("/api/v1/flows/" + v.flowId() + "/draft/dialog-nodes").with(as(owner)).with(csrf()).header("If-Match", "\"1\"").contentType("application/json").content(body))
                 .andExpect(status().isOk()).andExpect(header().string("ETag", "\"2\""))
                 .andExpect(jsonPath("$.workspace.dialog_nodes[0].title").value("Novo titulo"))
                 .andExpect(jsonPath("$.workspace.dialog_nodes[0].output.generic[0].values[0].text").value("Nova resposta"));
@@ -190,20 +257,25 @@ class FlowModuleTests {
         assertThat(diagrams.version(actor(owner), v.id()).readOnly()).isTrue();
         verifyNoInteractions(ibm);
     }
-    @Test void nodeCommandRejectsStaleRevisionsAndNeverPersistsPartialChanges() throws Exception {
-        var v = editableDraft("node-edit-revisions"); String url = "/api/v1/flows/"+v.flowId()+"/draft/dialog-nodes";
+
+    @Test
+    void nodeCommandRejectsStaleRevisionsAndNeverPersistsPartialChanges() throws Exception {
+        var v = editableDraft("node-edit-revisions");
+        String url = "/api/v1/flows/" + v.flowId() + "/draft/dialog-nodes";
         String body = "{\"nodeId\":\"node_1\",\"title\":\"Novo\"}";
         mvc.perform(patch(url).with(as(owner)).with(csrf()).contentType("application/json").content(body)).andExpect(status().isPreconditionRequired());
         nodeEdits.edit(actor(owner), v.flowId(), "\"1\"", body);
         mvc.perform(patch(url).with(as(owner)).with(csrf()).header("If-Match", "\"1\"").contentType("application/json").content(body)).andExpect(status().isPreconditionFailed());
         String before = service.draft(actor(owner), v.flowId()).rawJson();
         assertThatThrownBy(() -> nodeEdits.edit(actor(owner), v.flowId(), "\"2\"", """
-            {"nodeId":"node_1","title":"Nao deve salvar","textEdits":[{"responseIndex":999,"valueIndex":0,"text":"No"}]}
-            """)).isInstanceOf(FlowException.class);
+                {"nodeId":"node_1","title":"Nao deve salvar","textEdits":[{"responseIndex":999,"valueIndex":0,"text":"No"}]}
+                """)).isInstanceOf(FlowException.class);
         assertThat(service.draft(actor(owner), v.flowId()).rawJson()).isEqualTo(before);
         assertThat(service.draft(actor(owner), v.flowId()).revision()).isEqualTo(2);
     }
-    @Test void nodeCommandValidatesFieldsResponseTypesAndDuplicateIds() {
+
+    @Test
+    void nodeCommandValidatesFieldsResponseTypesAndDuplicateIds() {
         var v = editableDraft("node-edit-validation");
         for (String body : List.of("{\"nodeId\":\"node_1\"}", "{\"nodeId\":\"node_1\",\"title\":null}",
                 "{\"nodeId\":\"node_1\",\"parent\":\"node_2\"}", "{\"nodeId\":\"node_1\",\"title\":\"bad!\"}",
@@ -218,7 +290,9 @@ class FlowModuleTests {
         assertThatThrownBy(() -> nodeEdits.edit(actor(owner), v.flowId(), "\"2\"", "{\"nodeId\":\"node_1\",\"title\":\"No\"}"))
                 .isInstanceOfSatisfying(FlowException.class, ex -> assertThat(ex.code()).isEqualTo("DIALOG_NODE_AMBIGUOUS"));
     }
-    @Test void nodeCommandBlocksComplexNodesDynamicTextsAndActionDocuments() {
+
+    @Test
+    void nodeCommandBlocksComplexNodesDynamicTextsAndActionDocuments() {
         var v = editableDraft("node-edit-unsupported");
         String title = "{\"nodeId\":\"node_1\",\"title\":\"Novo\"}";
         service.updateDraft(actor(owner), v.flowId(), "\"1\"", EDITABLE_RAW.replace("\"dialog_node\":\"node_1\"", "\"dialog_node\":\"node_1\",\"type\":\"frame\""));
@@ -233,8 +307,11 @@ class FlowModuleTests {
         service.startDraft(actor(owner), action.flowId(), action.id());
         assertThatThrownBy(() -> nodeEdits.edit(actor(owner), action.flowId(), "\"1\"", title)).isInstanceOfSatisfying(FlowException.class, ex -> assertThat(ex.code()).isEqualTo("DIALOG_EDIT_REQUIRED"));
     }
-    @Test void nodeCommandEnforcesScopeRoleCsrfAndArchive() throws Exception {
-        var v = editableDraft("node-edit-permissions"); String url = "/api/v1/flows/"+v.flowId()+"/draft/dialog-nodes";
+
+    @Test
+    void nodeCommandEnforcesScopeRoleCsrfAndArchive() throws Exception {
+        var v = editableDraft("node-edit-permissions");
+        String url = "/api/v1/flows/" + v.flowId() + "/draft/dialog-nodes";
         String body = "{\"nodeId\":\"node_1\",\"title\":\"Novo\"}";
         mvc.perform(patch(url).with(as(owner)).header("If-Match", "\"1\"").contentType("application/json").content(body)).andExpect(status().isForbidden());
         mvc.perform(patch(url).with(as(other)).with(csrf()).header("If-Match", "\"1\"").contentType("application/json").content(body)).andExpect(status().isNotFound());
@@ -246,7 +323,8 @@ class FlowModuleTests {
         mvc.perform(patch(url).with(as(owner)).with(csrf()).header("If-Match", "\"2\"").contentType("application/json").content(body)).andExpect(status().isConflict());
     }
 
-    @Test void diagramsAreReadOnlyScopedAndExposeExactSourceRevisions() throws Exception {
+    @Test
+    void diagramsAreReadOnlyScopedAndExposeExactSourceRevisions() throws Exception {
         var version = upload("diagram-source-key");
         String url = "/api/v1/flows/" + version.flowId() + "/diagram";
         mvc.perform(get(url).with(as(owner))).andExpect(status().isNotFound());
@@ -262,15 +340,20 @@ class FlowModuleTests {
         assertThat(service.export(actor(owner), version.id())).isEqualTo(RAW);
         verifyNoInteractions(ibm);
     }
-    @Test void diagramDoesNotHideStorageOutagesOrCorruptedDrafts() {
-        var v = upload("diagram-integrity-key"); service.startDraft(actor(owner), v.flowId(), v.id());
+
+    @Test
+    void diagramDoesNotHideStorageOutagesOrCorruptedDrafts() {
+        var v = upload("diagram-integrity-key");
+        service.startDraft(actor(owner), v.flowId(), v.id());
         doThrow(new FlowException(HttpStatus.SERVICE_UNAVAILABLE, "LAYOUT_STORAGE_UNAVAILABLE", "unavailable")).when(layouts).find(anyString(), anyString());
         assertThatThrownBy(() -> diagrams.draft(actor(owner), v.flowId())).isInstanceOfSatisfying(FlowException.class, ex -> assertThat(ex.code()).isEqualTo("LAYOUT_STORAGE_UNAVAILABLE"));
-        var d = drafts.get(v.flowId()); drafts.put(v.flowId(), new Draft(d.flowId(), d.portfolioId(), d.revision(), d.checksum(), "{}"));
+        var d = drafts.get(v.flowId());
+        drafts.put(v.flowId(), new Draft(d.flowId(), d.portfolioId(), d.revision(), d.checksum(), "{}"));
         assertThatThrownBy(() -> diagrams.draft(actor(owner), v.flowId())).isInstanceOfSatisfying(FlowException.class, ex -> assertThat(ex.code()).isEqualTo("FLOW_INTEGRITY_ERROR"));
     }
 
-    @Test void layoutsHaveIndependentEtagsAndNeverChangeIbmJson() throws Exception {
+    @Test
+    void layoutsHaveIndependentEtagsAndNeverChangeIbmJson() throws Exception {
         var v = upload("layout-independent-key");
         service.startDraft(actor(owner), v.flowId(), v.id());
         String url = "/api/v1/flows/" + v.flowId() + "/layout";
@@ -285,7 +368,9 @@ class FlowModuleTests {
         assertThat(service.draft(actor(owner), v.flowId()).rawJson()).isEqualTo(RAW);
         verifyNoInteractions(ibm);
     }
-    @Test void layoutCreationAndUpdatesRequireExplicitPreconditions() throws Exception {
+
+    @Test
+    void layoutCreationAndUpdatesRequireExplicitPreconditions() throws Exception {
         String id = upload("layout-preconditions-key").flowId();
         String url = "/api/v1/flows/" + id + "/layout";
         mvc.perform(put(url).with(as(owner)).with(csrf()).contentType("application/json").content(LAYOUT)).andExpect(status().isPreconditionRequired());
@@ -296,7 +381,9 @@ class FlowModuleTests {
         mvc.perform(put(url).with(as(owner)).with(csrf()).header("If-Match", "\"layout-1\"").contentType("application/json").content(LAYOUT)).andExpect(status().isPreconditionFailed());
         mvc.perform(put(url).with(as(owner)).with(csrf()).header("If-Match", "\"layout-2\"").header("If-None-Match", "*").contentType("application/json").content(LAYOUT)).andExpect(status().isBadRequest());
     }
-    @Test void layoutPermissionsIncludeScopeCsrfAndArchiveProtection() throws Exception {
+
+    @Test
+    void layoutPermissionsIncludeScopeCsrfAndArchiveProtection() throws Exception {
         String id = upload("layout-permissions-key").flowId();
         layoutService.save(actor(owner), id, null, "*", LAYOUT);
         String url = "/api/v1/flows/" + id + "/layout";
@@ -309,7 +396,9 @@ class FlowModuleTests {
         mvc.perform(get(url).with(as(owner))).andExpect(status().isOk());
         mvc.perform(put(url).with(as(owner)).with(csrf()).header("If-Match", "\"layout-1\"").contentType("application/json").content(LAYOUT)).andExpect(status().isConflict());
     }
-    @Test void invalidVisualGroupsAndSemanticPayloadsAreRejected() {
+
+    @Test
+    void invalidVisualGroupsAndSemanticPayloadsAreRejected() {
         String id = upload("layout-validation-key").flowId();
         for (String raw : List.of(
                 "{\"schemaVersion\":2,\"nodes\":[]}",
@@ -322,7 +411,9 @@ class FlowModuleTests {
         }
         verify(layouts, never()).save(anyString(), anyString(), any(), anyString(), anyString(), anyString());
     }
-    @Test void corruptedStoredLayoutIsNotReturned() {
+
+    @Test
+    void corruptedStoredLayoutIsNotReturned() {
         String id = upload("layout-integrity-key").flowId();
         layoutService.save(actor(owner), id, null, "*", LAYOUT);
         var s = layoutData.get(id);
@@ -399,7 +490,8 @@ class FlowModuleTests {
         assertThatThrownBy(() -> service.reconcile(actor(owner), reservation.version().id())).isInstanceOfSatisfying(FlowException.class,
                 ex -> assertThat(ex.code()).isEqualTo("FLOW_WRITE_IN_PROGRESS"));
         var write = outbox.findById(reservation.version().id()).orElseThrow();
-        ReflectionTestUtils.setField(write, "leaseUntil", 0L); outbox.saveAndFlush(write);
+        ReflectionTestUtils.setField(write, "leaseUntil", 0L);
+        outbox.saveAndFlush(write);
         assertThat(service.reconcile(actor(owner), reservation.version().id()).state()).isEqualTo("FAILED");
     }
 
@@ -420,9 +512,9 @@ class FlowModuleTests {
 
     @Test
     void ibmPendingExportCreatesNoIncompleteSnapshotAndCanBeRetried() throws Exception {
-        String integration=integrations.create(actor(admin),portfolioId,new CreateIntegration("IBM")).id();
-        UUID targetId = UUID.fromString(integrations.createTarget(actor(owner),projectId,new CreateTarget(UUID.fromString(integration),
-                new TargetConfig("Draft",EnvironmentType.DRAFT,"assistant","environment",null,"dialog",null,"2021-11-27","2024-08-25"))).id());
+        String integration = integrations.create(actor(admin), portfolioId, new CreateIntegration("IBM")).id();
+        UUID targetId = UUID.fromString(integrations.createTarget(actor(owner), projectId, new CreateTarget(UUID.fromString(integration),
+                new TargetConfig("Draft", EnvironmentType.DRAFT, "assistant", "environment", null, "dialog", null, "2021-11-27", "2024-08-25"))).id());
         when(ibm.export(any(), eq(projectId), eq(targetId.toString()), eq("DIALOG")))
                 .thenThrow(new IntegrationException(HttpStatus.ACCEPTED, "IBM_EXPORT_PENDING", "Processing"))
                 .thenAnswer(call -> {
@@ -431,11 +523,11 @@ class FlowModuleTests {
                 });
         String body = json.writeValueAsString(new IbmImport(targetId, FlowType.DIALOG, "IBM dialog", null));
         mvc.perform(post("/api/v1/projects/" + projectId + "/imports").with(as(owner)).with(csrf())
-                .header("Idempotency-Key", "ibm-import-key").contentType("application/json").content(body))
+                        .header("Idempotency-Key", "ibm-import-key").contentType("application/json").content(body))
                 .andExpect(status().isAccepted()).andExpect(header().string("Retry-After", "2"));
         assertThat(versions.count()).isZero();
         mvc.perform(post("/api/v1/projects/" + projectId + "/imports").with(as(owner)).with(csrf())
-                .header("Idempotency-Key", "ibm-import-key").contentType("application/json").content(body))
+                        .header("Idempotency-Key", "ibm-import-key").contentType("application/json").content(body))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.version.number").value(1));
     }
 
@@ -457,7 +549,9 @@ class FlowModuleTests {
             var results = new ArrayList<java.util.concurrent.Future<VersionView>>();
             for (int i = 0; i < 2; i++) {
                 results.add(executor.submit(() -> {
-                    if (!start.await(5, java.util.concurrent.TimeUnit.SECONDS)) { throw new AssertionError("Start timeout"); }
+                    if (!start.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                        throw new AssertionError("Start timeout");
+                    }
                     return upload("concurrent-upload-key");
                 }));
             }
@@ -469,14 +563,16 @@ class FlowModuleTests {
             verify(documents, times(1)).putSnapshot(any());
         }
     }
-    @Test void legacyLocalUploadRemainsReadableUntilExplicitEditorMigration() throws Exception {
-        var input=new Upload("Canvas",FlowType.LOCAL,EditorVersionService.EMPTY);
-        var version=service.upload(actor(owner),projectId,input,"local-create-001");
+
+    @Test
+    void legacyLocalUploadRemainsReadableUntilExplicitEditorMigration() throws Exception {
+        var input = new Upload("Canvas", FlowType.LOCAL, EditorVersionService.EMPTY);
+        var version = service.upload(actor(owner), projectId, input, "local-create-001");
         String flow = version.flowId();
         assertThat(metadata.find(actor(owner), flow).type()).isEqualTo(FlowType.LOCAL);
-        assertThat(service.upload(actor(owner),projectId,input,"local-create-001").id()).isEqualTo(version.id());
+        assertThat(service.upload(actor(owner), projectId, input, "local-create-001").id()).isEqualTo(version.id());
         mvc.perform(post("/api/v1/flows/" + flow + "/draft").with(as(owner)).with(csrf())
-                .contentType("application/json").content("{\"versionId\":\"" + version.id() + "\"}"))
+                        .contentType("application/json").content("{\"versionId\":\"" + version.id() + "\"}"))
                 .andExpect(status().isOk()).andExpect(header().string("ETag", "\"1\""));
         String canvas = """
                 {"schemaVersion":1,"nodes":[
@@ -486,13 +582,13 @@ class FlowModuleTests {
                  "viewport":{"x":10,"y":15,"zoom":0.75}}
                 """;
         mvc.perform(put("/api/v1/flows/" + flow + "/draft").with(as(owner)).with(csrf())
-                .header("If-Match", "\"1\"").contentType("application/json").content(canvas))
+                        .header("If-Match", "\"1\"").contentType("application/json").content(canvas))
                 .andExpect(status().isOk()).andExpect(header().string("ETag", "\"2\""))
                 .andExpect(jsonPath("$.edges[0].sourceHandle").value("yes"));
         mvc.perform(put("/api/v1/flows/" + flow + "/draft").with(as(owner)).with(csrf())
                 .header("If-Match", "\"1\"").contentType("application/json").content(canvas)).andExpect(status().isPreconditionFailed());
         var saved = mvc.perform(post("/api/v1/flows/" + flow + "/versions").with(as(owner)).with(csrf())
-                .header("If-Match", "\"2\"").header("Idempotency-Key", "local-snapshot-002"))
+                        .header("If-Match", "\"2\"").header("Idempotency-Key", "local-snapshot-002"))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.number").value(2)).andReturn();
         var snapshot = json.readValue(saved.getResponse().getContentAsString(), VersionView.class);
         assertThat(service.export(actor(owner), snapshot.id())).isEqualTo(canvas);
@@ -510,7 +606,8 @@ class FlowModuleTests {
         verifyNoInteractions(ibm);
     }
 
-    @Test void localCanvasRejectsBrokenGraphAndParentCycles() {
+    @Test
+    void localCanvasRejectsBrokenGraphAndParentCycles() {
         String empty = "{\"schemaVersion\":1,\"nodes\":[],\"edges\":[],\"viewport\":{\"x\":0,\"y\":0,\"zoom\":1}}";
         assertThat(codec.validate(empty, FlowType.LOCAL)).hasSize(64);
         for (String invalid : List.of(empty.replace("\"schemaVersion\":1", "\"schemaVersion\":2"),
@@ -521,114 +618,149 @@ class FlowModuleTests {
         }
     }
 
-    @Test void editableVersionHttpLifecycleDuplicatesCompleteCanvasAndHasNoDraft() throws Exception {
-        var result=mvc.perform(post("/api/v1/projects/"+projectId+"/flows").with(as(owner)).with(csrf())
-                .header("Idempotency-Key","editor-create-001").contentType("application/json").content("{\"name\":\"Editor\"}"))
+    @Test
+    void editableVersionHttpLifecycleDuplicatesCompleteCanvasAndHasNoDraft() throws Exception {
+        var result = mvc.perform(post("/api/v1/projects/" + projectId + "/flows").with(as(owner)).with(csrf())
+                        .header("Idempotency-Key", "editor-create-001").contentType("application/json").content("{\"name\":\"Editor\"}"))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.version.number").value(1))
                 .andExpect(jsonPath("$.version.name").value("Versão 1")).andReturn();
-        var created=json.readValue(result.getResponse().getContentAsString(),com.tabula.tabula_backend.flow.dto.EditorDtos.Created.class);
-        String id=created.versionId(),flow=created.flowId();
-        assertThat(editor.create(actor(owner),projectId,new com.tabula.tabula_backend.flow.dto.EditorDtos.Create("Editor",null),"editor-create-001").versionId()).isEqualTo(id);
-        assertThat(metadata.find(actor(owner),flow).editorManaged()).isTrue();
-        String canvas=EditorVersionService.EMPTY.replace("\"nodes\":[]","\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"position\":{\"x\":55,\"y\":88},\"data\":{\"text\":\"Olá\",\"conditions\":\"welcome\"}}]")
-                .replace("\"variables\":{}","\"variables\":{\"counter\":123456789012345678901234567890}");
-        mvc.perform(put("/api/v1/versions/"+id+"/canvas").with(as(owner)).with(csrf()).header("If-Match","\"1\"")
-                .contentType("application/json").content(canvas)).andExpect(status().isOk()).andExpect(header().string("ETag","\"2\""));
-        var copy=mvc.perform(post("/api/v1/flows/"+flow+"/versions").with(as(owner)).with(csrf())
-                .header("Idempotency-Key","editor-copy-002").contentType("application/json")
-                .content("{\"name\":\"Cópia\",\"sourceVersionId\":\""+id+"\"}"))
+        var created = json.readValue(result.getResponse().getContentAsString(), com.tabula.tabula_backend.flow.dto.EditorDtos.Created.class);
+        String id = created.versionId(), flow = created.flowId();
+        assertThat(editor.create(actor(owner), projectId, new com.tabula.tabula_backend.flow.dto.EditorDtos.Create("Editor", null), "editor-create-001").versionId()).isEqualTo(id);
+        assertThat(metadata.find(actor(owner), flow).editorManaged()).isTrue();
+        String canvas = EditorVersionService.EMPTY.replace("\"nodes\":[]", "\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"position\":{\"x\":55,\"y\":88},\"data\":{\"text\":\"Olá\",\"conditions\":\"welcome\"}}]")
+                .replace("\"variables\":{}", "\"variables\":{\"counter\":123456789012345678901234567890}");
+        mvc.perform(put("/api/v1/versions/" + id + "/canvas").with(as(owner)).with(csrf()).header("If-Match", "\"1\"")
+                .contentType("application/json").content(canvas)).andExpect(status().isOk()).andExpect(header().string("ETag", "\"2\""));
+        var copy = mvc.perform(post("/api/v1/flows/" + flow + "/versions").with(as(owner)).with(csrf())
+                        .header("Idempotency-Key", "editor-copy-002").contentType("application/json")
+                        .content("{\"name\":\"Cópia\",\"sourceVersionId\":\"" + id + "\"}"))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.number").value(2)).andReturn();
-        var duplicate=json.readValue(copy.getResponse().getContentAsString(),com.tabula.tabula_backend.flow.dto.EditorDtos.Version.class);
-        assertThat(editor.read(actor(owner),duplicate.id()).rawJson()).isEqualTo(canvas);
-        editor.save(actor(owner),id,"\"2\"",EditorVersionService.EMPTY);
-        assertThat(editor.read(actor(owner),duplicate.id()).rawJson()).isEqualTo(canvas);
-        mvc.perform(patch("/api/v1/versions/"+duplicate.id()).with(as(owner)).with(csrf()).header("If-Match","\"1\"")
-                .contentType("application/json").content("{\"name\":\"Homologação\"}"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.name").value("Homologação")).andExpect(header().string("ETag","\"2\""));
-        var empty=editor.add(actor(owner),flow,new com.tabula.tabula_backend.flow.dto.EditorDtos.NewVersion("Vazia",null),"editor-empty-003");
-        assertThat(empty.number()).isEqualTo(3); assertThat(editor.read(actor(owner),empty.id()).rawJson()).isEqualTo(EditorVersionService.EMPTY);
-        mvc.perform(get("/api/v1/flows/"+flow+"/versions").with(as(owner))).andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(3));
-        mvc.perform(get("/api/v1/flows/"+flow+"/draft").with(as(owner))).andExpect(status().isGone());
-        mvc.perform(get("/api/v1/versions/"+id+"/canvas").with(as(other))).andExpect(status().isNotFound());
-        mvc.perform(put("/api/v1/versions/"+id+"/canvas").with(as(owner)).header("If-Match","\"3\"")
+        var duplicate = json.readValue(copy.getResponse().getContentAsString(), com.tabula.tabula_backend.flow.dto.EditorDtos.Version.class);
+        assertThat(editor.read(actor(owner), duplicate.id()).rawJson()).isEqualTo(canvas);
+        editor.save(actor(owner), id, "\"2\"", EditorVersionService.EMPTY);
+        assertThat(editor.read(actor(owner), duplicate.id()).rawJson()).isEqualTo(canvas);
+        mvc.perform(patch("/api/v1/versions/" + duplicate.id()).with(as(owner)).with(csrf()).header("If-Match", "\"1\"")
+                        .contentType("application/json").content("{\"name\":\"Homologação\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.name").value("Homologação")).andExpect(header().string("ETag", "\"2\""));
+        var empty = editor.add(actor(owner), flow, new com.tabula.tabula_backend.flow.dto.EditorDtos.NewVersion("Vazia", null), "editor-empty-003");
+        assertThat(empty.number()).isEqualTo(3);
+        assertThat(editor.read(actor(owner), empty.id()).rawJson()).isEqualTo(EditorVersionService.EMPTY);
+        mvc.perform(get("/api/v1/flows/" + flow + "/versions").with(as(owner))).andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(3));
+        mvc.perform(get("/api/v1/flows/" + flow + "/draft").with(as(owner))).andExpect(status().isGone());
+        mvc.perform(get("/api/v1/versions/" + id + "/canvas").with(as(other))).andExpect(status().isNotFound());
+        mvc.perform(put("/api/v1/versions/" + id + "/canvas").with(as(owner)).header("If-Match", "\"3\"")
                 .contentType("application/json").content(canvas)).andExpect(status().isForbidden());
-        assertThat(versions.count()).isZero(); assertThat(drafts).isEmpty(); verifyNoInteractions(documents,ibm);
+        assertThat(versions.count()).isZero();
+        assertThat(drafts).isEmpty();
+        verifyNoInteractions(documents, ibm);
     }
 
-    @Test void concurrentVersionSavesHaveOneWinnerAndMongoFailureNeverChangesSqlPointer() throws Exception {
-        var created=editor.create(actor(owner),projectId,new com.tabula.tabula_backend.flow.dto.EditorDtos.Create("Editor",null),"editor-create-001");
-        var start=new java.util.concurrent.CountDownLatch(1);
-        try(var executor=java.util.concurrent.Executors.newFixedThreadPool(2)) {
-            var results=new ArrayList<java.util.concurrent.Future<Boolean>>();
-            for(int i=0;i<2;i++) results.add(executor.submit(()->{
-                start.await();
-                try { editor.save(actor(owner),created.versionId(),"\"1\"",EditorVersionService.EMPTY); return true; }
-                catch(FlowException ex) { assertThat(ex.code()).isEqualTo("VERSION_REVISION_MISMATCH"); return false; }
-            }));
-            start.countDown(); assertThat(List.of(results.get(0).get(),results.get(1).get())).containsExactlyInAnyOrder(true,false);
+    @Test
+    void concurrentVersionSavesHaveOneWinnerAndMongoFailureNeverChangesSqlPointer() throws Exception {
+        var created = editor.create(actor(owner), projectId, new com.tabula.tabula_backend.flow.dto.EditorDtos.Create("Editor", null), "editor-create-001");
+        var start = new java.util.concurrent.CountDownLatch(1);
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var results = new ArrayList<java.util.concurrent.Future<Boolean>>();
+            for (int i = 0; i < 2; i++) {
+                results.add(executor.submit(() -> {
+                    start.await();
+                    try {
+                        editor.save(actor(owner), created.versionId(), "\"1\"", EditorVersionService.EMPTY);
+                        return true;
+                    } catch (FlowException ex) {
+                        assertThat(ex.code()).isEqualTo("VERSION_REVISION_MISMATCH");
+                        return false;
+                    }
+                }));
+            }
+            start.countDown();
+            assertThat(List.of(results.get(0).get(), results.get(1).get())).containsExactlyInAnyOrder(true, false);
         }
-        var before=editor.read(actor(owner),created.versionId());
-        doThrow(new FlowException(HttpStatus.SERVICE_UNAVAILABLE,"DIAGRAM_STORAGE_UNAVAILABLE","Unavailable")).when(diagramDocuments).put(any());
-        assertThatThrownBy(()->editor.save(actor(owner),created.versionId(),"\"2\"",EditorVersionService.EMPTY)).isInstanceOf(FlowException.class);
-        assertThat(editor.read(actor(owner),created.versionId())).isEqualTo(before);
+        var before = editor.read(actor(owner), created.versionId());
+        doThrow(new FlowException(HttpStatus.SERVICE_UNAVAILABLE, "DIAGRAM_STORAGE_UNAVAILABLE", "Unavailable")).when(diagramDocuments).put(any());
+        assertThatThrownBy(() -> editor.save(actor(owner), created.versionId(), "\"2\"", EditorVersionService.EMPTY)).isInstanceOf(FlowException.class);
+        assertThat(editor.read(actor(owner), created.versionId())).isEqualTo(before);
     }
 
-    @Test void linkedCanvasImportsExplicitlyAndPreparesFrozenClassicDialogPublication() throws Exception {
-        String integration=integrations.create(actor(admin),portfolioId,new CreateIntegration("IBM")).id();
-        String target=integrations.createTarget(actor(owner),projectId,new CreateTarget(UUID.fromString(integration),
-                new TargetConfig("Draft",EnvironmentType.DRAFT,"assistant","environment",null,"dialog",null,"2021-11-27","2024-08-25"))).id();
-        var created=editor.create(actor(owner),projectId,new com.tabula.tabula_backend.flow.dto.EditorDtos.Create("Editor",null),"editor-create-001");
-        editor.bind(actor(owner),created.flowId(),target); verifyNoInteractions(ibm);
-        Map<String,Object> skill=Map.of("type","dialog","custom",Map.of("kept",true),"workspace",Map.of("intents",List.of(),"dialog_nodes",List.of(
-                Map.of("dialog_node","hello","type","standard","conditions","welcome","output",Map.of("generic",List.of(Map.of("response_type","text","values",List.of(Map.of("text","Olá")))))))));
-        when(ibm.export(actor(owner),projectId,target,"DIALOG")).thenReturn(skill);
-        var imported=editor.importIbm(actor(owner),created.versionId(),"\"1\"");
-        assertThat(imported.version().revision()).isEqualTo(2); assertThat(imported.rawJson()).contains("ibmDialog","hello","custom");
-        when(ibm.exportSkill("assistant","dialog","2024-08-25","DIALOG")).thenReturn(skill);
-        when(writeGateway.update(any(),anyMap())).thenReturn(Map.of("status","Processing"));
-        var writeCopies=new ConcurrentHashMap<String,com.tabula.tabula_backend.integration.dto.SkillWriteDtos.Documents>();
-        doAnswer(call->{var d=(com.tabula.tabula_backend.integration.dto.SkillWriteDtos.Documents)call.getArgument(0); writeCopies.put(d.id(),d); return null;}).when(writeDocuments).put(any());
-        when(writeDocuments.get(anyString(),anyString())).thenAnswer(call->writeCopies.get(call.getArgument(1)));
-        assertThatThrownBy(()->editor.publish(actor(owner),created.versionId(),"\"2\"","editor-publish-001",false)).isInstanceOf(FlowException.class);
-        var prepared=editor.publish(actor(owner),created.versionId(),"\"2\"","editor-publish-001",true);
+    @Test
+    void linkedCanvasImportsExplicitlyAndPreparesFrozenClassicDialogPublication() throws Exception {
+        String integration = integrations.create(actor(admin), portfolioId, new CreateIntegration("IBM")).id();
+        String target = integrations.createTarget(actor(owner), projectId, new CreateTarget(UUID.fromString(integration),
+                new TargetConfig("Draft", EnvironmentType.DRAFT, "assistant", "environment", null, "dialog", null, "2021-11-27", "2024-08-25"))).id();
+        var created = editor.create(actor(owner), projectId, new com.tabula.tabula_backend.flow.dto.EditorDtos.Create("Editor", null), "editor-create-001");
+        editor.bind(actor(owner), created.flowId(), target);
+        verifyNoInteractions(ibm);
+        Map<String, Object> skill = Map.of("type", "dialog", "custom", Map.of("kept", true), "workspace", Map.of("intents", List.of(), "dialog_nodes", List.of(
+                Map.of("dialog_node", "hello", "type", "standard", "conditions", "welcome", "output", Map.of("generic", List.of(Map.of("response_type", "text", "values", List.of(Map.of("text", "Olá")))))))));
+        when(ibm.export(actor(owner), projectId, target, "DIALOG")).thenReturn(skill);
+        var imported = editor.importIbm(actor(owner), created.versionId(), "\"1\"");
+        assertThat(imported.version().revision()).isEqualTo(2);
+        assertThat(imported.rawJson()).contains("ibmDialog", "hello", "custom");
+        when(ibm.exportSkill("assistant", "dialog", "2024-08-25", "DIALOG")).thenReturn(skill);
+        when(writeGateway.update(any(), anyMap())).thenReturn(Map.of("status", "Processing"));
+        var writeCopies = new ConcurrentHashMap<String, com.tabula.tabula_backend.integration.dto.SkillWriteDtos.Documents>();
+        doAnswer(call -> {
+            var d = (com.tabula.tabula_backend.integration.dto.SkillWriteDtos.Documents) call.getArgument(0);
+            writeCopies.put(d.id(), d);
+            return null;
+        }).when(writeDocuments).put(any());
+        when(writeDocuments.get(anyString(), anyString())).thenAnswer(call -> writeCopies.get(call.getArgument(1)));
+        assertThatThrownBy(() -> editor.publish(actor(owner), created.versionId(), "\"2\"", "editor-publish-001", false)).isInstanceOf(FlowException.class);
+        var prepared = editor.publish(actor(owner), created.versionId(), "\"2\"", "editor-publish-001", true);
         assertThat(prepared.state()).isEqualTo("READY");
-        editor.save(actor(owner),created.versionId(),"\"2\"",EditorVersionService.EMPTY);
-        assertThat(writes.apply(actor(owner),prepared.id()).state()).isEqualTo("PROCESSING");
-        verify(writeGateway).update(any(),argThat(workspace -> workspace.toString().contains("hello")));
+        editor.save(actor(owner), created.versionId(), "\"2\"", EditorVersionService.EMPTY);
+        assertThat(writes.apply(actor(owner), prepared.id()).state()).isEqualTo("PROCESSING");
+        verify(writeGateway).update(any(), argThat(workspace -> workspace.toString().contains("hello")));
         assertThat(writeCopies.get(prepared.id()).candidateJson()).contains("hello");
     }
 
-    @Test void legacyMigrationPreservesOldVersionsLayoutAndWorkingContentWithoutFurtherDrafts() {
-        var old=upload("legacy-create-001"); service.startDraft(actor(owner),old.flowId(),old.id());
-        String changed=RAW.replace("\"dialog_nodes\":[]","\"dialog_nodes\":[{\"dialog_node\":\"new\",\"conditions\":\"true\"}]");
-        service.updateDraft(actor(owner),old.flowId(),"\"1\"",changed);
-        var migrated=editor.migrate(actor(owner),old.flowId());
-        assertThat(migrated).hasSize(2); assertThat(migrated.get(1).name()).isEqualTo("Trabalho anterior");
-        assertThat(editor.read(actor(owner),migrated.get(1).id()).rawJson()).contains("new");
-        assertThat(service.export(actor(owner),old.id())).isEqualTo(RAW);
-        assertThatThrownBy(()->service.draft(actor(owner),old.flowId())).isInstanceOfSatisfying(FlowException.class,ex->assertThat(ex.code()).isEqualTo("FLOW_DRAFT_REMOVED"));
-        assertThat(editor.migrate(actor(owner),old.flowId())).hasSize(2);
+    @Test
+    void legacyMigrationPreservesOldVersionsLayoutAndWorkingContentWithoutFurtherDrafts() {
+        var old = upload("legacy-create-001");
+        service.startDraft(actor(owner), old.flowId(), old.id());
+        String changed = RAW.replace("\"dialog_nodes\":[]", "\"dialog_nodes\":[{\"dialog_node\":\"new\",\"conditions\":\"true\"}]");
+        service.updateDraft(actor(owner), old.flowId(), "\"1\"", changed);
+        var migrated = editor.migrate(actor(owner), old.flowId());
+        assertThat(migrated).hasSize(2);
+        assertThat(migrated.get(1).name()).isEqualTo("Trabalho anterior");
+        assertThat(editor.read(actor(owner), migrated.get(1).id()).rawJson()).contains("new");
+        assertThat(service.export(actor(owner), old.id())).isEqualTo(RAW);
+        assertThatThrownBy(() -> service.draft(actor(owner), old.flowId())).isInstanceOfSatisfying(FlowException.class, ex -> assertThat(ex.code()).isEqualTo("FLOW_DRAFT_REMOVED"));
+        assertThat(editor.migrate(actor(owner), old.flowId())).hasSize(2);
     }
 
-    @Test void editorRejectsCrossFlowDuplicationViewerWritesAndArchivedChanges() throws Exception {
-        var a=editor.create(actor(owner),projectId,new com.tabula.tabula_backend.flow.dto.EditorDtos.Create("A",null),"editor-create-001");
-        var b=editor.create(actor(owner),projectId,new com.tabula.tabula_backend.flow.dto.EditorDtos.Create("B",null),"editor-create-002");
-        assertThatThrownBy(()->editor.add(actor(owner),b.flowId(),new com.tabula.tabula_backend.flow.dto.EditorDtos.NewVersion("Invalid",UUID.fromString(a.versionId())),"editor-copy-cross"))
-                .isInstanceOfSatisfying(FlowException.class,ex->assertThat(ex.code()).isEqualTo("FLOW_VERSION_MISMATCH"));
-        portfolios.addMember(actor(owner),portfolioId,new PortfolioDtos.AddMember(UUID.fromString(other.getId()),PortfolioRole.VIEWER));
-        mvc.perform(get("/api/v1/versions/"+a.versionId()+"/canvas").with(as(other))).andExpect(status().isOk());
-        mvc.perform(put("/api/v1/versions/"+a.versionId()+"/canvas").with(as(other)).with(csrf()).header("If-Match","\"1\"")
+    @Test
+    void editorRejectsCrossFlowDuplicationViewerWritesAndArchivedChanges() throws Exception {
+        var a = editor.create(actor(owner), projectId, new com.tabula.tabula_backend.flow.dto.EditorDtos.Create("A", null), "editor-create-001");
+        var b = editor.create(actor(owner), projectId, new com.tabula.tabula_backend.flow.dto.EditorDtos.Create("B", null), "editor-create-002");
+        assertThatThrownBy(() -> editor.add(actor(owner), b.flowId(), new com.tabula.tabula_backend.flow.dto.EditorDtos.NewVersion("Invalid", UUID.fromString(a.versionId())), "editor-copy-cross"))
+                .isInstanceOfSatisfying(FlowException.class, ex -> assertThat(ex.code()).isEqualTo("FLOW_VERSION_MISMATCH"));
+        portfolios.addMember(actor(owner), portfolioId, new PortfolioDtos.AddMember(UUID.fromString(other.getId()), PortfolioRole.VIEWER));
+        mvc.perform(get("/api/v1/versions/" + a.versionId() + "/canvas").with(as(other))).andExpect(status().isOk());
+        mvc.perform(put("/api/v1/versions/" + a.versionId() + "/canvas").with(as(other)).with(csrf()).header("If-Match", "\"1\"")
                 .contentType("application/json").content(EditorVersionService.EMPTY)).andExpect(status().isForbidden());
-        assertThatThrownBy(()->editor.publish(actor(owner),a.versionId(),"\"1\"","editor-publish-01",true))
-                .isInstanceOfSatisfying(FlowException.class,ex->assertThat(ex.code()).isEqualTo("IBM_FLOW_NOT_LINKED"));
-        metadata.archive(actor(owner),a.flowId());
-        assertThatThrownBy(()->editor.save(actor(owner),a.versionId(),"\"1\"",EditorVersionService.EMPTY)).isInstanceOf(FlowException.class);
-        assertThat(editor.read(actor(owner),a.versionId()).version().revision()).isEqualTo(1);
+        assertThatThrownBy(() -> editor.publish(actor(owner), a.versionId(), "\"1\"", "editor-publish-01", true))
+                .isInstanceOfSatisfying(FlowException.class, ex -> assertThat(ex.code()).isEqualTo("IBM_FLOW_NOT_LINKED"));
+        metadata.archive(actor(owner), a.flowId());
+        assertThatThrownBy(() -> editor.save(actor(owner), a.versionId(), "\"1\"", EditorVersionService.EMPTY)).isInstanceOf(FlowException.class);
+        assertThat(editor.read(actor(owner), a.versionId()).version().revision()).isEqualTo(1);
     }
 
-    private VersionView upload(String key) { return service.upload(actor(owner), projectId, new Upload("Test", FlowType.DIALOG, RAW), key); }
-    private AccountUser user(boolean admin) { return users.saveAndFlush(new AccountUser("Test", UUID.randomUUID() + "@example.invalid", "unused", admin)); }
-    private static AccountPrincipal actor(AccountUser u) { return new AccountPrincipal(u.getId(), u.getAuthVersion()); }
-    private static RequestPostProcessor as(AccountUser u) { return authentication(UsernamePasswordAuthenticationToken.authenticated(actor(u), null,
-            List.of(new SimpleGrantedAuthority(u.isAdmin() ? "ROLE_ADMIN" : "ROLE_USER")))); }
+    private VersionView upload(String key) {
+        return service.upload(actor(owner), projectId, new Upload("Test", FlowType.DIALOG, RAW), key);
+    }
+
+    private AccountUser user(boolean admin) {
+        return users.saveAndFlush(new AccountUser("Test", UUID.randomUUID() + "@example.invalid", "unused", admin));
+    }
+
+    private static AccountPrincipal actor(AccountUser u) {
+        return new AccountPrincipal(u.getId(), u.getAuthVersion());
+    }
+
+    private static RequestPostProcessor as(AccountUser u) {
+        return authentication(UsernamePasswordAuthenticationToken.authenticated(actor(u), null,
+                List.of(new SimpleGrantedAuthority(u.isAdmin() ? "ROLE_ADMIN" : "ROLE_USER"))));
+    }
 }

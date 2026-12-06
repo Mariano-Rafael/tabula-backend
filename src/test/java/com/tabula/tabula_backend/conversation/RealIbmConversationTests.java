@@ -14,7 +14,9 @@ import com.tabula.tabula_backend.integration.service.IntegrationService;
 import com.tabula.tabula_backend.portfolio.dto.PortfolioDtos;
 import com.tabula.tabula_backend.portfolio.repository.*;
 import com.tabula.tabula_backend.portfolio.service.PortfolioService;
+
 import java.util.*;
+
 import com.tabula.tabula_backend.integration.config.IbmSettings;
 import org.bson.Document;
 import org.junit.jupiter.api.Test;
@@ -26,29 +28,50 @@ import org.springframework.data.domain.PageRequest;
 import static com.mongodb.client.model.Filters.*;
 import static org.assertj.core.api.Assertions.*;
 
-/** Opt-in: real databases and IBM Draft. Requires an explicitly chosen safe message. */
+/**
+ * Opt-in: real databases and IBM Draft. Requires an explicitly chosen safe message.
+ */
 @EnabledIfSystemProperty(named = "tabula.conversation.ibm.verify", matches = "true")
-@SpringBootTest(properties = {"spring.config.location=file:src/main/resources/application.properties",
+@SpringBootTest(properties = {
+        "spring.config.location=file:src/main/resources/application.properties",
         "app.bootstrap-admin.enabled=false", "logging.level.root=ERROR", "spring.main.banner-mode=off"})
 class RealIbmConversationTests {
-    @Autowired MongoClient mongo;
-    @Value("${spring.mongodb.database}") String database;
-    @Autowired UserRepository users;
-    @Autowired PortfolioRepository portfolioRepository;
-    @Autowired PortfolioMemberRepository members;
-    @Autowired ProjectRepository projects;
-    @Autowired IbmIntegrationRepository integrationRepository;
-    @Autowired IbmTargetRepository targets;
-    @Autowired PortfolioService portfolios;
-    @Autowired IntegrationService integrations;
-    @Autowired ConversationService service;
-    @Autowired ConversationMetadataService metadata;
-    @Autowired ConversationHistoryService history;
-    @Autowired ConversationDocumentStore documents;
-    @Autowired ConversationRepository conversations;
-    @Autowired ConversationTurnRepository turns;
-    @Autowired IbmSettings settings;
-    @Value("${IBM_TEST_MESSAGE:}") String testMessage;
+    @Autowired
+    MongoClient mongo;
+    @Value("${spring.mongodb.database}")
+    String database;
+    @Autowired
+    UserRepository users;
+    @Autowired
+    PortfolioRepository portfolioRepository;
+    @Autowired
+    PortfolioMemberRepository members;
+    @Autowired
+    ProjectRepository projects;
+    @Autowired
+    IbmIntegrationRepository integrationRepository;
+    @Autowired
+    IbmTargetRepository targets;
+    @Autowired
+    PortfolioService portfolios;
+    @Autowired
+    IntegrationService integrations;
+    @Autowired
+    ConversationService service;
+    @Autowired
+    ConversationMetadataService metadata;
+    @Autowired
+    ConversationHistoryService history;
+    @Autowired
+    ConversationDocumentStore documents;
+    @Autowired
+    ConversationRepository conversations;
+    @Autowired
+    ConversationTurnRepository turns;
+    @Autowired
+    IbmSettings settings;
+    @Value("${IBM_TEST_MESSAGE:}")
+    String testMessage;
 
     @Test
     void draftMessagePersistsHistoryAndClosesRealSession() {
@@ -62,7 +85,8 @@ class RealIbmConversationTests {
         var user = new AccountUser("Conversation local temporary admin", "conversation-" + UUID.randomUUID() + "@example.invalid", "unused", true);
         String portfolioId = null, projectId = null, integrationId = null, targetId = null;
         try {
-            users.saveAndFlush(user); var actor = new AccountPrincipal(user.getId(), user.getAuthVersion());
+            users.saveAndFlush(user);
+            var actor = new AccountPrincipal(user.getId(), user.getAuthVersion());
             portfolioId = portfolios.create(actor, new PortfolioDtos.Create("Conversation local test", null)).id();
             projectId = portfolios.createProject(actor, portfolioId, new PortfolioDtos.Create("Temporary conversation project", null)).id();
             integrationId = integrations.create(actor, portfolioId, new CreateIntegration("Real IBM Draft test")).id();
@@ -79,7 +103,9 @@ class RealIbmConversationTests {
                 assertThat(service.close(actor, c.id()).state()).isEqualTo("CLOSED");
                 System.out.println("CONVERSATION_IBM_REAL " + mode.name() + " OPEN_MESSAGE_IDEMPOTENCY_HISTORY_CLOSE OK");
             }
-            if (config.dialogWorkspaceId() == null) System.out.println("CONVERSATION_IBM_REAL V1 SKIPPED_NO_WORKSPACE_ID");
+            if (config.dialogWorkspaceId() == null) {
+                System.out.println("CONVERSATION_IBM_REAL V1 SKIPPED_NO_WORKSPACE_ID");
+            }
         } finally {
             if (projectId != null) {
                 for (var c : conversations.findByProjectId(projectId, PageRequest.of(0, 100))) {
@@ -94,10 +120,19 @@ class RealIbmConversationTests {
                     conversations.deleteById(c.getId());
                 }
             }
-            if (targetId != null) { targets.deleteById(targetId); }
-            if (integrationId != null) { integrationRepository.deleteById(integrationId); }
-            if (projectId != null) { projects.deleteById(projectId); }
-            if (portfolioId != null) { members.deleteAll(members.findByPortfolioId(portfolioId, PageRequest.of(0, 100)).getContent()); portfolioRepository.deleteById(portfolioId); }
+            if (targetId != null) {
+                targets.deleteById(targetId);
+            }
+            if (integrationId != null) {
+                integrationRepository.deleteById(integrationId);
+            }
+            if (projectId != null) {
+                projects.deleteById(projectId);
+            }
+            if (portfolioId != null) {
+                members.deleteAll(members.findByPortfolioId(portfolioId, PageRequest.of(0, 100)).getContent());
+                portfolioRepository.deleteById(portfolioId);
+            }
             users.deleteById(user.getId());
         }
         assertThat(users.existsById(user.getId())).isFalse();

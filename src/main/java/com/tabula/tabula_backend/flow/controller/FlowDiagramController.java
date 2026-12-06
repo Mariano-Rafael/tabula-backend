@@ -16,7 +16,7 @@ public class FlowDiagramController {
     private final FlowDiagramService service;
     private final com.tabula.tabula_backend.flow.service.EditorVersionService editor;
 
-    public FlowDiagramController(FlowDiagramService service,com.tabula.tabula_backend.flow.service.EditorVersionService editor) {
+    public FlowDiagramController(FlowDiagramService service, com.tabula.tabula_backend.flow.service.EditorVersionService editor) {
         this.service = service;
         this.editor = editor;
     }
@@ -28,10 +28,10 @@ public class FlowDiagramController {
 
     @GetMapping("/versions/{id}/diagram")
     public ResponseEntity<?> version(@AuthenticationPrincipal AccountPrincipal actor, @PathVariable UUID id) {
-        if(editor.hasVersion(id.toString())) {
-            var result=editor.read(actor,id.toString());
+        if (editor.hasVersion(id.toString())) {
+            var result = editor.read(actor, id.toString());
             return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore())
-                    .eTag("\""+result.version().revision()+"\"").body(result.rawJson());
+                    .eTag("\"" + result.version().revision() + "\"").body(result.rawJson());
         }
         return result(service.version(actor, id.toString()));
     }

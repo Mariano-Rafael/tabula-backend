@@ -14,13 +14,23 @@ public final class IntegrationDtos {
     public enum EnvironmentType {DRAFT, LIVE}
 
     public record CreateIntegration(@NotBlank @Size(max = 120) String name, @Size(max = 512) String serviceUrl,
-            @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY) @Size(max = 2048) String apiKey) {
-        public CreateIntegration(String name) { this(name, null, null); }
-        @Override public String toString() { return "CreateIntegration[credentials=REDACTED]"; }
+                                    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY) @Size(max = 2048) String apiKey) {
+        public CreateIntegration(String name) {
+            this(name, null, null);
+        }
+
+        @Override
+        public String toString() {
+            return "CreateIntegration[credentials=REDACTED]";
+        }
     }
+
     public record RotateCredential(@NotBlank @Size(max = 2048)
-            @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY) String apiKey) {
-        @Override public String toString() { return "RotateCredential[REDACTED]"; }
+                                   @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY) String apiKey) {
+        @Override
+        public String toString() {
+            return "RotateCredential[REDACTED]";
+        }
     }
 
     public record UpdateIntegration(@Size(min = 1, max = 120) String name, Boolean active) {

@@ -134,11 +134,13 @@ public class FlowDiagramProjector {
             }
         }
         diagnostics.add(new Diagnostic("INFO", "STRUCTURAL_PROJECTION_ONLY", "/workspace"));
-        if (dialog && "DRAFT".equals(source)) nodes.replaceAll((id, n) -> {
-            var d = n.data();
-            boolean editable = d.sourceId() != null && !duplicates.contains(d.sourceId()) && "standard".equals(d.original().getOrDefault("type", "standard"));
-            return new Node(n.id(), n.type(), n.position(), n.parentId(), n.style(), new Data(d.label(), d.sourceId(), d.sourceRef(), d.kind(), d.condition(), editable, d.layoutOnly(), d.collapsed(), d.original()));
-        });
+        if (dialog && "DRAFT".equals(source)) {
+            nodes.replaceAll((id, n) -> {
+                var d = n.data();
+                boolean editable = d.sourceId() != null && !duplicates.contains(d.sourceId()) && "standard".equals(d.original().getOrDefault("type", "standard"));
+                return new Node(n.id(), n.type(), n.position(), n.parentId(), n.style(), new Data(d.label(), d.sourceId(), d.sourceRef(), d.kind(), d.condition(), editable, d.layoutOnly(), d.collapsed(), d.original()));
+            });
+        }
         var positioned = overlay(nodes, layout, diagnostics);
         return new View(1, flowId, source, versionId, draftRevision, checksum, dialog ? "DIALOG" : "ACTION", positioned.stream().noneMatch(n -> n.data().editable()), false,
                 layout == null ? null : layout.revision(), layout == null || layout.viewport() == null ? new FlowLayoutDtos.Viewport(0.0, 0.0, 1.0) : layout.viewport(),

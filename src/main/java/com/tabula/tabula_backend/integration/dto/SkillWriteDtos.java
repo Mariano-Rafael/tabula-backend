@@ -17,7 +17,9 @@ public final class SkillWriteDtos {
     }
 
     public record Binding(String assistantId, String skillId, String version, com.tabula.tabula_backend.integration.client.IbmConnectionRef connection) {
-        public Binding(String assistantId, String skillId, String version) { this(assistantId, skillId, version, null); }
+        public Binding(String assistantId, String skillId, String version) {
+            this(assistantId, skillId, version, null);
+        }
     }
 
     public record Row(View view, String bindingJson, String resourceHash, String requestHash, long leaseUntil) {

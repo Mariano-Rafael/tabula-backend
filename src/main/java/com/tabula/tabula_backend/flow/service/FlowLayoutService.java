@@ -31,7 +31,9 @@ public class FlowLayoutService {
 
     public View find(AccountPrincipal actor, String flowId) {
         var flow = metadata.find(actor, flowId);
-        if(flow.editorManaged()) throw error(HttpStatus.GONE,"VERSION_CANVAS_REQUIRED");
+        if (flow.editorManaged()) {
+            throw error(HttpStatus.GONE, "VERSION_CANVAS_REQUIRED");
+        }
         requireIbm(flow.type());
         String portfolioId = portfolios.project(actor, flow.projectId()).portfolioId();
         var stored = store.find(portfolioId, flowId).orElseThrow(() -> error(HttpStatus.NOT_FOUND, "LAYOUT_NOT_FOUND"));
@@ -40,7 +42,9 @@ public class FlowLayoutService {
 
     public View save(AccountPrincipal actor, String flowId, String ifMatch, String ifNoneMatch, String raw) {
         var flow = metadata.editable(actor, flowId);
-        if(flow.editorManaged()) throw error(HttpStatus.GONE,"VERSION_CANVAS_REQUIRED");
+        if (flow.editorManaged()) {
+            throw error(HttpStatus.GONE, "VERSION_CANVAS_REQUIRED");
+        }
         requireIbm(flow.type());
         String portfolioId = portfolios.project(actor, flow.projectId()).portfolioId();
         Long expected = revision(ifMatch, ifNoneMatch);
@@ -82,7 +86,8 @@ public class FlowLayoutService {
             if (node == null || !identifier(node.id()) || node.position() == null || !coordinate(node.position().x()) || !coordinate(node.position().y())
                     || !dimension(node.width()) || !dimension(node.height()) || (node.parentId() != null && !identifier(node.parentId()))
                     || (node.visualType() != null && (!node.id().matches("visual:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-                        || !Set.of("text", "generative", "options").contains(node.visualType())))
+                    || !Set.of("text", "generative", "options").contains(node.visualType())))
+                    || (node.generative() != null && node.visualType() == null)
                     || nodes.put(node.id(), node) != null) {
                 throw invalid();
             }

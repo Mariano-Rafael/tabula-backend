@@ -4,7 +4,9 @@ import com.tabula.tabula_backend.integration.client.*;
 import com.tabula.tabula_backend.integration.config.IbmSettings;
 import com.tabula.tabula_backend.integration.dto.IntegrationDtos.*;
 import com.tabula.tabula_backend.integration.service.IntegrationException;
+
 import java.util.*;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.*;
@@ -23,13 +25,18 @@ class IbmConversationGatewayTests {
     private MockRestServiceServer server;
     private IbmConversationGateway gateway;
     private IbmTokenProvider tokens;
+
     @BeforeEach
     void setup() {
-        var settings = new IbmSettings(); ReflectionTestUtils.setField(settings, "serviceUrl", BASE);
-        var builder = RestClient.builder(); server = MockRestServiceServer.bindTo(builder).build();
-        tokens = mock(IbmTokenProvider.class); when(tokens.token()).thenReturn("fake-token");
+        var settings = new IbmSettings();
+        ReflectionTestUtils.setField(settings, "serviceUrl", BASE);
+        var builder = RestClient.builder();
+        server = MockRestServiceServer.bindTo(builder).build();
+        tokens = mock(IbmTokenProvider.class);
+        when(tokens.token()).thenReturn("fake-token");
         gateway = new IbmConversationGateway(new IbmHttpTransport(builder.build(), JsonMapper.builder().build(), settings), tokens);
     }
+
     @Test
     void v1SendsExplicitContextAndNormalizesLegacyText() {
         var binding = new IbmConversationGateway.Binding("V1", "workspace", null, null, "2021-11-27");
@@ -43,6 +50,7 @@ class IbmConversationGatewayTests {
         assertThat(((Number) reply.context().get("counter")).intValue()).isEqualTo(2);
         server.verify();
     }
+
     @Test
     void v2UsesEnvironmentScopedSessionAndDoesNotInjectContext() {
         var b = new IbmConversationGateway.Binding("V2", null, "assistant", "draft", "2024-08-25");
@@ -55,15 +63,19 @@ class IbmConversationGatewayTests {
         server.expect(requestTo(path + "/session?version=2024-08-25")).andExpect(method(HttpMethod.DELETE)).andRespond(withNoContent());
         assertThat(gateway.open(b)).isEqualTo("session");
         assertThat(gateway.message(b, "session", "conversation", "Hello", Map.of("untrusted", true)).output()).hasSize(1);
-        gateway.close(b, "session"); server.verify();
+        gateway.close(b, "session");
+        server.verify();
     }
+
     @Test
     void missingRemoteSessionIsAnIdempotentClose() {
         var b = new IbmConversationGateway.Binding("V2", null, "assistant", "draft", "2024-08-25");
         server.expect(requestTo(BASE + "/v2/assistants/assistant/environments/draft/sessions/session?version=2024-08-25"))
                 .andRespond(withStatus(HttpStatus.NOT_FOUND));
-        gateway.close(b, "session"); server.verify();
+        gateway.close(b, "session");
+        server.verify();
     }
+
     @Test
     void malformedResponseCannotAdvanceContext() {
         server.expect(requestTo(BASE + "/v1/workspaces/workspace/message?version=2021-11-27"))
@@ -74,14 +86,17 @@ class IbmConversationGatewayTests {
         assertThatThrownBy(() -> IbmConversationGateway.decode(Map.of("output", Map.of("generic", "invalid")), false))
                 .isInstanceOf(IntegrationException.class);
     }
+
     @Test
     void authenticationFailureInvalidatesTokenWithoutRetryingMessage() {
         server.expect(requestTo(BASE + "/v1/workspaces/workspace/message?version=2021-11-27"))
                 .andRespond(withStatus(HttpStatus.UNAUTHORIZED));
         assertThatThrownBy(() -> gateway.message(new IbmConversationGateway.Binding("V1", "workspace", null, null, "2021-11-27"), null, "c", "Hello", Map.of()))
                 .isInstanceOf(IntegrationException.class);
-        verify(tokens).invalidate(); server.verify();
+        verify(tokens).invalidate();
+        server.verify();
     }
+
     @Test
     void dialogSkillIdIsNeverUsedAsWorkspaceId() {
         var config = new TargetConfig("Target", EnvironmentType.DRAFT, "assistant", "environment", null, "dialog", "action", "2021-11-27", "2024-08-25");

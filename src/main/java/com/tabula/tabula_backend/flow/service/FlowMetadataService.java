@@ -139,8 +139,8 @@ public class FlowMetadataService {
     }
 
     private View view(Flow flow) {
-        var links=sql.queryForList("SELECT target_id FROM diagram_flows WHERE flow_id=?",String.class,flow.getId());
-        return new View(flow.getId(),flow.getProjectId(),flow.getName(),FlowType.valueOf(flow.getType()),flow.isArchived(),!links.isEmpty(),links.isEmpty()?null:links.getFirst());
+        var links = sql.queryForList("SELECT target_id FROM diagram_flows WHERE flow_id=?", String.class, flow.getId());
+        return new View(flow.getId(), flow.getProjectId(), flow.getName(), FlowType.valueOf(flow.getType()), flow.isArchived(), !links.isEmpty(), links.isEmpty() ? null : links.getFirst());
     }
 
     private Flow flow(AccountPrincipal actor, String id, boolean edit) {

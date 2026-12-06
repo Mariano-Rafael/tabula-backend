@@ -7,8 +7,10 @@ import com.tabula.tabula_backend.portfolio.dto.PortfolioDtos.*;
 import com.tabula.tabula_backend.portfolio.model.*;
 import com.tabula.tabula_backend.portfolio.repository.*;
 import com.tabula.tabula_backend.portfolio.service.*;
+
 import java.util.*;
 import java.util.concurrent.*;
+
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -29,12 +31,18 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest
 class PortfolioIntegrationTests {
-    @Autowired WebApplicationContext context;
-    @Autowired UserRepository users;
-    @Autowired PortfolioRepository portfolios;
-    @Autowired PortfolioMemberRepository members;
-    @Autowired ProjectRepository projects;
-    @Autowired PortfolioService service;
+    @Autowired
+    WebApplicationContext context;
+    @Autowired
+    UserRepository users;
+    @Autowired
+    PortfolioRepository portfolios;
+    @Autowired
+    PortfolioMemberRepository members;
+    @Autowired
+    ProjectRepository projects;
+    @Autowired
+    PortfolioService service;
     private MockMvc mvc;
     private AccountUser owner;
     private AccountUser outsider;
@@ -61,7 +69,7 @@ class PortfolioIntegrationTests {
     @Test
     void creatorBecomesOwnerAndOnlyAccessiblePortfoliosAreListed() throws Exception {
         var created = mvc.perform(post("/api/v1/portfolios").with(as(owner)).with(csrf())
-                .contentType("application/json").content("{\"name\":\"  Portfolio A  \"}"))
+                        .contentType("application/json").content("{\"name\":\"  Portfolio A  \"}"))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.name").value("Portfolio A")).andReturn();
         String id = JsonPath.read(created.getResponse().getContentAsString(), "$.id");
         assertThat(members.findByPortfolioIdAndUserId(id, owner.getId()).orElseThrow().getRole()).isEqualTo(PortfolioRole.OWNER);
@@ -92,13 +100,13 @@ class PortfolioIntegrationTests {
         service.addMember(principal(owner), id, new AddMember(UUID.fromString(outsider.getId()), role));
         mvc.perform(get("/api/v1/portfolios/" + id).with(as(outsider))).andExpect(status().isOk());
         mvc.perform(post("/api/v1/portfolios/" + id + "/projects").with(as(outsider)).with(csrf())
-                .contentType("application/json").content("{\"name\":\"Project\"}"))
+                        .contentType("application/json").content("{\"name\":\"Project\"}"))
                 .andExpect(status().is(role.canEditProjects() ? 201 : 403));
         mvc.perform(patch("/api/v1/portfolios/" + id).with(as(outsider)).with(csrf())
-                .contentType("application/json").content("{\"description\":\"Updated\"}"))
+                        .contentType("application/json").content("{\"description\":\"Updated\"}"))
                 .andExpect(status().is(role == PortfolioRole.OWNER ? 200 : 403));
         mvc.perform(post("/api/v1/portfolios/" + id + "/members").with(as(outsider)).with(csrf())
-                .contentType("application/json").content(memberJson(admin, PortfolioRole.VIEWER)))
+                        .contentType("application/json").content(memberJson(admin, PortfolioRole.VIEWER)))
                 .andExpect(status().is(role == PortfolioRole.OWNER ? 201 : 403));
     }
 
@@ -108,7 +116,7 @@ class PortfolioIntegrationTests {
         mvc.perform(delete("/api/v1/portfolios/" + id + "/members/" + owner.getId()).with(as(owner)).with(csrf()))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("LAST_PORTFOLIO_OWNER"));
         mvc.perform(patch("/api/v1/portfolios/" + id + "/members/" + owner.getId()).with(as(admin)).with(csrf())
-                .contentType("application/json").content("{\"role\":\"VIEWER\"}"))
+                        .contentType("application/json").content("{\"role\":\"VIEWER\"}"))
                 .andExpect(status().isConflict());
         mvc.perform(post("/api/v1/portfolios/" + id + "/members").with(as(admin)).with(csrf())
                 .contentType("application/json").content(memberJson(outsider, PortfolioRole.OWNER))).andExpect(status().isCreated());
@@ -169,7 +177,7 @@ class PortfolioIntegrationTests {
         mvc.perform(post("/api/v1/portfolios/" + id + "/members").with(as(owner)).with(csrf())
                 .contentType("application/json").content(memberJson(outsider, PortfolioRole.VIEWER))).andExpect(status().isUnprocessableEntity());
         mvc.perform(post("/api/v1/portfolios/" + id + "/members").with(as(owner)).with(csrf())
-                .contentType("application/json").content("{\"userId\":\"" + owner.getId() + "\",\"role\":\"INVALID\"}"))
+                        .contentType("application/json").content("{\"userId\":\"" + owner.getId() + "\",\"role\":\"INVALID\"}"))
                 .andExpect(status().isBadRequest());
     }
 
@@ -183,7 +191,7 @@ class PortfolioIntegrationTests {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(1))
                 .andExpect(jsonPath("$.totalElements").value(2)).andExpect(jsonPath("$.totalPages").value(2));
         mvc.perform(patch("/api/v1/projects/" + projectId).with(as(owner)).with(csrf()).contentType("application/json")
-                .content("{\"name\":\"Updated\",\"portfolioId\":\"" + other + "\"}"))
+                        .content("{\"name\":\"Updated\",\"portfolioId\":\"" + other + "\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.portfolioId").value(id));
     }
 
@@ -198,11 +206,15 @@ class PortfolioIntegrationTests {
             for (var user : List.of(owner, outsider)) {
                 results.add(executor.submit(() -> {
                     ready.countDown();
-                    if (!start.await(5, TimeUnit.SECONDS)) { throw new AssertionError("Start timeout"); }
+                    if (!start.await(5, TimeUnit.SECONDS)) {
+                        throw new AssertionError("Start timeout");
+                    }
                     try {
                         service.changeRole(principal(user), id, user.getId(), new ChangeRole(PortfolioRole.VIEWER));
                         return "UPDATED";
-                    } catch (PortfolioException ex) { return ex.code(); }
+                    } catch (PortfolioException ex) {
+                        return ex.code();
+                    }
                 }));
             }
             assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
@@ -213,15 +225,23 @@ class PortfolioIntegrationTests {
         assertThat(members.countByPortfolioIdAndRole(id, PortfolioRole.OWNER)).isEqualTo(1);
     }
 
-    private String portfolio() { return service.create(principal(owner), new Create("Portfolio", null)).id(); }
+    private String portfolio() {
+        return service.create(principal(owner), new Create("Portfolio", null)).id();
+    }
+
     private AccountUser user(boolean globalAdmin) {
         return users.saveAndFlush(new AccountUser("Test user", UUID.randomUUID() + "@example.invalid", "unused-in-portfolio-tests", globalAdmin));
     }
-    private static AccountPrincipal principal(AccountUser u) { return new AccountPrincipal(u.getId(), u.getAuthVersion()); }
+
+    private static AccountPrincipal principal(AccountUser u) {
+        return new AccountPrincipal(u.getId(), u.getAuthVersion());
+    }
+
     private static RequestPostProcessor as(AccountUser u) {
         return authentication(UsernamePasswordAuthenticationToken.authenticated(principal(u), null,
                 List.of(new SimpleGrantedAuthority(u.isAdmin() ? "ROLE_ADMIN" : "ROLE_USER"))));
     }
+
     private static String memberJson(AccountUser user, PortfolioRole role) {
         return "{\"userId\":\"" + user.getId() + "\",\"role\":\"" + role + "\"}";
     }

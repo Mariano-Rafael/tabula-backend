@@ -12,9 +12,13 @@ public final class FlowLayoutDtos {
     public record Position(Double x, Double y) {
     }
 
-    public record Node(String id, Position position, String parentId, Double width, Double height, Boolean collapsed, String visualType) {
+    public record Node(String id, Position position, String parentId, Double width, Double height, Boolean collapsed, String visualType, Boolean generative) {
+        public Node(String id, Position position, String parentId, Double width, Double height, Boolean collapsed, String visualType) {
+            this(id, position, parentId, width, height, collapsed, visualType, null);
+        }
+
         public Node(String id, Position position, String parentId, Double width, Double height, Boolean collapsed) {
-            this(id, position, parentId, width, height, collapsed, null);
+            this(id, position, parentId, width, height, collapsed, null, null);
         }
     }
 

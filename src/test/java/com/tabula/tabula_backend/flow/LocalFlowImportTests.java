@@ -13,7 +13,9 @@ import com.tabula.tabula_backend.integration.service.*;
 import com.tabula.tabula_backend.portfolio.dto.PortfolioDtos;
 import com.tabula.tabula_backend.portfolio.repository.*;
 import com.tabula.tabula_backend.portfolio.service.PortfolioService;
+
 import java.util.*;
+
 import org.bson.Document;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -24,7 +26,9 @@ import org.springframework.data.domain.PageRequest;
 import static com.mongodb.client.model.Filters.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Opt-in: real local databases plus IBM GET exports. Deletes only this run's fixtures. */
+/**
+ * Opt-in: real local databases plus IBM GET exports. Deletes only this run's fixtures.
+ */
 @EnabledIfSystemProperty(named = "tabula.flow.import.verify", matches = "true")
 @SpringBootTest(properties = {
         "spring.config.location=file:src/main/resources/application.properties", "app.bootstrap-admin.enabled=false",
@@ -32,26 +36,46 @@ import static org.assertj.core.api.Assertions.assertThat;
         "spring.mongodb.connect-timeout=5s", "spring.mongodb.socket-timeout=10s"
 })
 class LocalFlowImportTests {
-    @Autowired MongoClient mongo;
-    @Value("${spring.mongodb.database}") String mongoDatabase;
-    @Autowired UserRepository users;
-    @Autowired PortfolioService portfolios;
-    @Autowired PortfolioRepository portfolioRepository;
-    @Autowired PortfolioMemberRepository members;
-    @Autowired ProjectRepository projects;
-    @Autowired IntegrationService integrations;
-    @Autowired IbmIntegrationRepository integrationRepository;
-    @Autowired IbmTargetRepository targets;
-    @Autowired IbmSettings settings;
-    @Autowired FlowService service;
-    @Autowired FlowMetadataService metadata;
-    @Autowired FlowRepository flows;
-    @Autowired FlowVersionRepository versions;
-    @Autowired FlowWriteRepository outbox;
-    @Autowired FlowDocumentStore documents;
-    @Autowired FlowJsonCodec json;
-    @Autowired SkillWriteService skillWrites;
-    @Autowired org.springframework.jdbc.core.JdbcTemplate sql;
+    @Autowired
+    MongoClient mongo;
+    @Value("${spring.mongodb.database}")
+    String mongoDatabase;
+    @Autowired
+    UserRepository users;
+    @Autowired
+    PortfolioService portfolios;
+    @Autowired
+    PortfolioRepository portfolioRepository;
+    @Autowired
+    PortfolioMemberRepository members;
+    @Autowired
+    ProjectRepository projects;
+    @Autowired
+    IntegrationService integrations;
+    @Autowired
+    IbmIntegrationRepository integrationRepository;
+    @Autowired
+    IbmTargetRepository targets;
+    @Autowired
+    IbmSettings settings;
+    @Autowired
+    FlowService service;
+    @Autowired
+    FlowMetadataService metadata;
+    @Autowired
+    FlowRepository flows;
+    @Autowired
+    FlowVersionRepository versions;
+    @Autowired
+    FlowWriteRepository outbox;
+    @Autowired
+    FlowDocumentStore documents;
+    @Autowired
+    FlowJsonCodec json;
+    @Autowired
+    SkillWriteService skillWrites;
+    @Autowired
+    org.springframework.jdbc.core.JdbcTemplate sql;
 
     @Test
     void mongoAndMysqlPersistRealDialogAndActionExports() throws Exception {
@@ -73,9 +97,13 @@ class LocalFlowImportTests {
                 String key = UUID.randomUUID().toString();
                 VersionView result = null;
                 for (int attempt = 0; attempt < 8; attempt++) {
-                    try { result = service.importIbm(actor, projectId, request, key); break; }
-                    catch (IntegrationException ex) {
-                        if (!"IBM_EXPORT_PENDING".equals(ex.code()) || attempt == 7) { throw ex; }
+                    try {
+                        result = service.importIbm(actor, projectId, request, key);
+                        break;
+                    } catch (IntegrationException ex) {
+                        if (!"IBM_EXPORT_PENDING".equals(ex.code()) || attempt == 7) {
+                            throw ex;
+                        }
                         Thread.sleep(1500);
                     }
                 }
@@ -96,9 +124,13 @@ class LocalFlowImportTests {
                 String writeKey = UUID.randomUUID().toString();
                 com.tabula.tabula_backend.integration.dto.SkillWriteDtos.View operation = null;
                 for (int attempt = 0; attempt < 8; attempt++) {
-                    try { operation = skillWrites.prepare(actor, projectId, writeRequest, writeKey); break; }
-                    catch (IntegrationException ex) {
-                        if (!"IBM_EXPORT_PENDING".equals(ex.code()) || attempt == 7) throw ex;
+                    try {
+                        operation = skillWrites.prepare(actor, projectId, writeRequest, writeKey);
+                        break;
+                    } catch (IntegrationException ex) {
+                        if (!"IBM_EXPORT_PENDING".equals(ex.code()) || attempt == 7) {
+                            throw ex;
+                        }
                         Thread.sleep(1500);
                     }
                 }
@@ -116,15 +148,25 @@ class LocalFlowImportTests {
                 for (var flow : flows.findInProject(projectId, true, PageRequest.of(0, 100))) {
                     db.getCollection("flow_documents").deleteMany(and(eq("portfolioId", portfolioId), eq("flowId", flow.getId())));
                     db.getCollection("flow_drafts").deleteOne(and(eq("portfolioId", portfolioId), eq("_id", flow.getId())));
-                    for (var version : versions.findByFlowId(flow.getId(), PageRequest.of(0, 100))) { outbox.deleteById(version.getId()); versions.deleteById(version.getId()); }
+                    for (var version : versions.findByFlowId(flow.getId(), PageRequest.of(0, 100))) {
+                        outbox.deleteById(version.getId());
+                        versions.deleteById(version.getId());
+                    }
                     flows.deleteById(flow.getId());
                 }
             }
-            if (targetId != null) { targets.deleteById(targetId); }
-            if (integrationId != null) { integrationRepository.deleteById(integrationId); }
-            if (projectId != null) { projects.deleteById(projectId); }
+            if (targetId != null) {
+                targets.deleteById(targetId);
+            }
+            if (integrationId != null) {
+                integrationRepository.deleteById(integrationId);
+            }
+            if (projectId != null) {
+                projects.deleteById(projectId);
+            }
             if (portfolioId != null) {
-                members.deleteAll(members.findByPortfolioId(portfolioId, PageRequest.of(0, 100)).getContent()); portfolioRepository.deleteById(portfolioId);
+                members.deleteAll(members.findByPortfolioId(portfolioId, PageRequest.of(0, 100)).getContent());
+                portfolioRepository.deleteById(portfolioId);
             }
             users.deleteById(user.getId());
         }

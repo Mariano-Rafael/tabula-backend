@@ -6,7 +6,9 @@ import com.tabula.tabula_backend.identity.service.AccountService;
 import com.tabula.tabula_backend.identity.service.IdentityException;
 import com.tabula.tabula_backend.identity.model.AccountPrincipal;
 import com.tabula.tabula_backend.identity.dto.AccountDtos.AdminUpdate;
+
 import java.util.concurrent.*;
+
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -27,10 +29,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 class IdentityIntegrationTests {
     private static final String PASSWORD = "Initial-test-password-123";
-    @Autowired WebApplicationContext context;
-    @Autowired UserRepository users;
-    @Autowired AccountService accounts;
-    @Autowired PasswordEncoder passwords;
+    @Autowired
+    WebApplicationContext context;
+    @Autowired
+    UserRepository users;
+    @Autowired
+    AccountService accounts;
+    @Autowired
+    PasswordEncoder passwords;
     private MockMvc mvc;
 
     @BeforeEach
@@ -60,16 +66,16 @@ class IdentityIntegrationTests {
         mvc.perform(post("/api/v1/auth/login").contentType("application/json")
                 .content(loginJson("admin@example.com", PASSWORD))).andExpect(status().isForbidden());
         mvc.perform(post("/api/v1/auth/login").session(session).header("X-CSRF-TOKEN", token)
-                .contentType("application/json").content(loginJson("admin@example.com", PASSWORD)))
+                        .contentType("application/json").content(loginJson("admin@example.com", PASSWORD)))
                 .andExpect(status().isOk());
         assertThat(session.getId()).isNotEqualTo(oldSessionId);
         mvc.perform(patch("/api/v1/account").session(session).header("X-CSRF-TOKEN", token)
-                .contentType("application/json").content("{\"name\":\"Updated\"}"))
+                        .contentType("application/json").content("{\"name\":\"Updated\"}"))
                 .andExpect(status().isForbidden());
         MvcResult fresh = mvc.perform(get("/api/v1/auth/csrf").session(session)).andReturn();
         String newToken = JsonPath.read(fresh.getResponse().getContentAsString(), "$.token");
         mvc.perform(patch("/api/v1/account").session(session).header("X-CSRF-TOKEN", newToken)
-                .contentType("application/json").content("{\"name\":\"Updated\"}"))
+                        .contentType("application/json").content("{\"name\":\"Updated\"}"))
                 .andExpect(status().isOk());
     }
 
@@ -78,7 +84,7 @@ class IdentityIntegrationTests {
         String unknown = "limited@example.com";
         for (int i = 0; i < 10; i++) {
             mvc.perform(post("/api/v1/auth/login").with(csrf()).contentType("application/json")
-                    .content(loginJson(unknown, "wrong-password")))
+                            .content(loginJson(unknown, "wrong-password")))
                     .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("INVALID_CREDENTIALS"));
         }
         mvc.perform(post("/api/v1/auth/login").with(csrf()).contentType("application/json")
@@ -106,7 +112,7 @@ class IdentityIntegrationTests {
         String id = users.findByEmail("admin@example.com").orElseThrow().getId();
         for (String update : new String[]{"{\"admin\":false}", "{\"active\":false}"}) {
             mvc.perform(patch("/api/v1/admin/users/" + id).session(session).with(csrf())
-                    .contentType("application/json").content(update)).andExpect(status().isConflict())
+                            .contentType("application/json").content(update)).andExpect(status().isConflict())
                     .andExpect(jsonPath("$.code").value("LAST_ACTIVE_ADMIN"));
         }
     }
@@ -116,10 +122,10 @@ class IdentityIntegrationTests {
         MockHttpSession first = login("admin@example.com", PASSWORD);
         MockHttpSession second = login("admin@example.com", PASSWORD);
         mvc.perform(put("/api/v1/account/password").session(first).with(csrf()).contentType("application/json")
-                .content("{\"currentPassword\":\"incorrect\",\"newPassword\":\"Replacement-password-123\"}"))
+                        .content("{\"currentPassword\":\"incorrect\",\"newPassword\":\"Replacement-password-123\"}"))
                 .andExpect(status().isBadRequest());
         mvc.perform(put("/api/v1/account/password").session(first).with(csrf()).contentType("application/json")
-                .content("{\"currentPassword\":\"" + PASSWORD + "\",\"newPassword\":\"Replacement-password-123\"}"))
+                        .content("{\"currentPassword\":\"" + PASSWORD + "\",\"newPassword\":\"Replacement-password-123\"}"))
                 .andExpect(status().isNoContent());
         mvc.perform(get("/api/v1/auth/me").session(second)).andExpect(status().isUnauthorized());
         login("admin@example.com", "Replacement-password-123");
@@ -153,7 +159,7 @@ class IdentityIntegrationTests {
         MockHttpSession first = login("admin@example.com", PASSWORD);
         MockHttpSession second = login("admin@example.com", PASSWORD);
         mvc.perform(patch("/api/v1/account").session(first).with(csrf()).contentType("application/json")
-                .content("{\"email\":\"NEW@example.com\",\"name\":\"New Name\"}"))
+                        .content("{\"email\":\"NEW@example.com\",\"name\":\"New Name\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.email").value("new@example.com"));
         mvc.perform(get("/api/v1/auth/me").session(second)).andExpect(status().isUnauthorized());
         login("new@example.com", PASSWORD);
@@ -164,10 +170,10 @@ class IdentityIntegrationTests {
         MockHttpSession admin = login("admin@example.com", PASSWORD);
         String secret = "á".repeat(40);
         mvc.perform(post("/api/v1/admin/users").session(admin).with(csrf()).contentType("application/json")
-                .content("{\"name\":\"User\",\"email\":\"utf8@example.com\",\"password\":\"" + secret + "\"}"))
+                        .content("{\"name\":\"User\",\"email\":\"utf8@example.com\",\"password\":\"" + secret + "\"}"))
                 .andExpect(status().isBadRequest()).andExpect(content().string(not(containsString(secret))));
         mvc.perform(post("/api/v1/admin/users").session(admin).with(csrf()).contentType("application/json")
-                .content("{\"name\":\"\",\"email\":\"bad\",\"password\":\"secret\"}"))
+                        .content("{\"name\":\"\",\"email\":\"bad\",\"password\":\"secret\"}"))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"))
                 .andExpect(content().string(not(containsString("secret"))));
     }
@@ -195,12 +201,16 @@ class IdentityIntegrationTests {
             for (var user : java.util.List.of(first, second)) {
                 results.add(executor.submit(() -> {
                     ready.countDown();
-                    if (!start.await(5, TimeUnit.SECONDS)) { throw new AssertionError("Start timeout"); }
+                    if (!start.await(5, TimeUnit.SECONDS)) {
+                        throw new AssertionError("Start timeout");
+                    }
                     try {
                         accounts.updateByAdmin(new AccountPrincipal(user.getId(), user.getAuthVersion()),
                                 user.getId(), new AdminUpdate(null, null, false, null));
                         return "UPDATED";
-                    } catch (IdentityException ex) { return ex.code(); }
+                    } catch (IdentityException ex) {
+                        return ex.code();
+                    }
                 }));
             }
             assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
@@ -245,7 +255,7 @@ class IdentityIntegrationTests {
 
     private String create(MockHttpSession admin, String email, boolean isAdmin) throws Exception {
         MvcResult result = mvc.perform(post("/api/v1/admin/users").session(admin).with(csrf())
-                .contentType("application/json").content(createJson(email, isAdmin)))
+                        .contentType("application/json").content(createJson(email, isAdmin)))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.passwordHash").doesNotExist()).andReturn();
         return JsonPath.read(result.getResponse().getContentAsString(), "$.id");
     }

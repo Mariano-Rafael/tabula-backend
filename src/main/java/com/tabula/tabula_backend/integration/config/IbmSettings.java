@@ -10,8 +10,12 @@ import com.tabula.tabula_backend.integration.dto.IntegrationDtos.*;
 @Component
 public class IbmSettings {
     public static IbmSettings connection(String serviceUrl, String apiKey) {
-        var settings = new IbmSettings(); settings.serviceUrl = serviceUrl; settings.apiKey = apiKey; return settings;
+        var settings = new IbmSettings();
+        settings.serviceUrl = serviceUrl;
+        settings.apiKey = apiKey;
+        return settings;
     }
+
     @Value("${ibm.watson.service-url:${IBM_SERVICE_URL:}}")
     private String serviceUrl;
     @Value("${ibm.watson.api-key:${IBM_API_KEY:}}")

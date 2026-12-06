@@ -15,7 +15,9 @@ public final class FlowDtos {
     }
 
     public record Upload(@NotBlank @Size(max = 120) String name, FlowType type, String json, UUID targetId) {
-        public Upload(String name,FlowType type,String json) { this(name,type,json,null); }
+        public Upload(String name, FlowType type, String json) {
+            this(name, type, json, null);
+        }
     }
 
     public record IbmImport(@NotNull UUID targetId, @NotNull FlowType type, @Size(max = 120) String name, UUID flowId) {
@@ -28,7 +30,10 @@ public final class FlowDtos {
     }
 
     public record View(String id, String projectId, String name, FlowType type, boolean archived, boolean editorManaged, String targetId) {
-        public View(String id,String projectId,String name,FlowType type,boolean archived) { this(id,projectId,name,type,archived,false,null); }
+        public View(String id, String projectId, String name, FlowType type, boolean archived) {
+            this(id, projectId, name, type, archived, false, null);
+        }
+
         public static View from(Flow f) {
             return new View(f.getId(), f.getProjectId(), f.getName(), FlowType.valueOf(f.getType()), f.isArchived());
         }

@@ -46,15 +46,37 @@ public class IbmIntegration {
     public String getId() {
         return id;
     }
+
     public void configureConnection(String endpoint, String ciphertext) {
-        this.credentialSource = "DATABASE"; this.serviceUrl = endpoint; this.apiKeyCiphertext = ciphertext;
+        this.credentialSource = "DATABASE";
+        this.serviceUrl = endpoint;
+        this.apiKeyCiphertext = ciphertext;
     }
-    public void rotateCredential(String ciphertext) { this.apiKeyCiphertext = ciphertext; this.credentialRevision++; }
-    public String credentialContext() { return "ibm:" + portfolioId + ":" + id + ":" + serviceUrl; }
-    public String getCredentialSource() { return credentialSource; }
-    public String getServiceUrl() { return serviceUrl; }
-    public String getApiKeyCiphertext() { return apiKeyCiphertext; }
-    public long getCredentialRevision() { return credentialRevision; }
+
+    public void rotateCredential(String ciphertext) {
+        this.apiKeyCiphertext = ciphertext;
+        this.credentialRevision++;
+    }
+
+    public String credentialContext() {
+        return "ibm:" + portfolioId + ":" + id + ":" + serviceUrl;
+    }
+
+    public String getCredentialSource() {
+        return credentialSource;
+    }
+
+    public String getServiceUrl() {
+        return serviceUrl;
+    }
+
+    public String getApiKeyCiphertext() {
+        return apiKeyCiphertext;
+    }
+
+    public long getCredentialRevision() {
+        return credentialRevision;
+    }
 
     public String getPortfolioId() {
         return portfolioId;

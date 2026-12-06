@@ -4,7 +4,9 @@ import com.tabula.tabula_backend.identity.model.AccountPrincipal;
 import com.tabula.tabula_backend.integration.client.*;
 import com.tabula.tabula_backend.integration.dto.IntegrationDtos.*;
 import com.tabula.tabula_backend.integration.service.*;
+
 import java.util.*;
+
 import org.junit.jupiter.api.*;
 
 import static org.assertj.core.api.Assertions.*;
@@ -17,15 +19,18 @@ class IbmFlowExportTests {
     private final IbmTokenProvider tokens = mock(IbmTokenProvider.class);
     private final IbmFlowExportService service = new IbmFlowExportService(integrations, http, tokens);
     private final AccountPrincipal actor = new AccountPrincipal("user", 0);
+
     @BeforeEach
     void setup() {
         when(tokens.token()).thenReturn("token");
         target(EnvironmentType.DRAFT, "dialog", null);
     }
+
     private void target(EnvironmentType type, String dialog, String workspace) {
         when(integrations.targetForExport(actor, "target")).thenReturn(new TargetView("target", "project", "integration", true,
                 new TargetConfig("Target", type, "assistant", "environment", workspace, dialog, "action", "2021-11-27", "2024-08-25")));
     }
+
     @Test
     void selectsExactConfiguredSkillAndPreservesUnknownFields() {
         var dialog = Map.<String, Object>of("type", "dialog", "skill_id", "dialog", "unknown", Map.of("future", true), "workspace", Map.of("dialog_nodes", List.of()));
@@ -35,6 +40,7 @@ class IbmFlowExportTests {
         assertThat(service.export(actor, "project", "target", "ACTION")).isEqualTo(action);
         verify(http, times(2)).getExport("/v2/assistants/assistant/skills_export", "2024-08-25", "token", Map.of());
     }
+
     @Test
     void processingFailureAndSkillMismatchHaveDistinctCodes() {
         when(http.getExport(anyString(), anyString(), anyString(), anyMap()))
@@ -44,6 +50,7 @@ class IbmFlowExportTests {
                     .isInstanceOfSatisfying(IntegrationException.class, ex -> assertThat(ex.code()).isEqualTo(code));
         }
     }
+
     @Test
     void liveTargetAndDifferentProjectAreRejectedBeforeRemoteCalls() {
         target(EnvironmentType.LIVE, "dialog", null);
@@ -53,6 +60,7 @@ class IbmFlowExportTests {
                 .isInstanceOfSatisfying(IntegrationException.class, ex -> assertThat(ex.code()).isEqualTo("TARGET_PROJECT_MISMATCH"));
         verifyNoInteractions(http, tokens);
     }
+
     @Test
     void directV1WorkspaceUsesExportFlagOnlyWhenNoV2DialogSkillIsBound() {
         target(EnvironmentType.DRAFT, null, "workspace");

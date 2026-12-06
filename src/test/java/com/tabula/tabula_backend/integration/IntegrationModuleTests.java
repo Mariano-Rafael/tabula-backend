@@ -10,8 +10,10 @@ import com.tabula.tabula_backend.portfolio.dto.PortfolioDtos;
 import com.tabula.tabula_backend.portfolio.model.PortfolioRole;
 import com.tabula.tabula_backend.portfolio.repository.*;
 import com.tabula.tabula_backend.portfolio.service.PortfolioService;
+
 import java.time.Instant;
 import java.util.*;
+
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -37,18 +39,30 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest(properties = {"ibm.watson.api-key=test-secret", "ibm.watson.service-url=https://api.us-south.assistant.watson.cloud.ibm.com/instances/test"})
 class IntegrationModuleTests {
-    @Autowired WebApplicationContext context;
-    @Autowired UserRepository users;
-    @Autowired PortfolioRepository portfolioRepository;
-    @Autowired PortfolioMemberRepository members;
-    @Autowired ProjectRepository projects;
-    @Autowired IbmIntegrationRepository integrationRepository;
-    @Autowired IbmTargetRepository targetRepository;
-    @Autowired PortfolioService portfolios;
-    @Autowired IntegrationService service;
-    @Autowired IbmTokenProvider tokens;
-    @Autowired ObjectMapper json;
-    @MockitoBean IbmHttpTransport http;
+    @Autowired
+    WebApplicationContext context;
+    @Autowired
+    UserRepository users;
+    @Autowired
+    PortfolioRepository portfolioRepository;
+    @Autowired
+    PortfolioMemberRepository members;
+    @Autowired
+    ProjectRepository projects;
+    @Autowired
+    IbmIntegrationRepository integrationRepository;
+    @Autowired
+    IbmTargetRepository targetRepository;
+    @Autowired
+    PortfolioService portfolios;
+    @Autowired
+    IntegrationService service;
+    @Autowired
+    IbmTokenProvider tokens;
+    @Autowired
+    ObjectMapper json;
+    @MockitoBean
+    IbmHttpTransport http;
     private MockMvc mvc;
     private AccountUser admin, owner, stranger;
     private String portfolioId, projectId, integrationId;
@@ -57,7 +71,9 @@ class IntegrationModuleTests {
     void setup() {
         cleanup();
         mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
-        admin = user(true); owner = user(false); stranger = user(false);
+        admin = user(true);
+        owner = user(false);
+        stranger = user(false);
         portfolioId = portfolios.create(principal(owner), new PortfolioDtos.Create("Portfolio", null)).id();
         projectId = portfolios.createProject(principal(owner), portfolioId, new PortfolioDtos.Create("Project", null)).id();
         integrationId = service.create(principal(admin), portfolioId, new CreateIntegration("IBM")).id();
@@ -71,20 +87,25 @@ class IntegrationModuleTests {
             return Map.of();
         });
     }
+
     @AfterEach
     void cleanup() {
-        targetRepository.deleteAll(); integrationRepository.deleteAll(); projects.deleteAll();
-        members.deleteAll(); portfolioRepository.deleteAll(); users.deleteAll();
+        targetRepository.deleteAll();
+        integrationRepository.deleteAll();
+        projects.deleteAll();
+        members.deleteAll();
+        portfolioRepository.deleteAll();
+        users.deleteAll();
     }
 
     @Test
     void onlyGlobalAdminCanDelegateConfiguredCredentialAndNoSecretsAreExposed() throws Exception {
         String other = portfolios.create(principal(owner), new PortfolioDtos.Create("Other", null)).id();
         mvc.perform(post("/api/v1/portfolios/" + other + "/integrations").with(as(owner)).with(csrf())
-                .contentType("application/json").content("{\"name\":\"IBM\"}"))
+                        .contentType("application/json").content("{\"name\":\"IBM\"}"))
                 .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("GLOBAL_ADMIN_REQUIRED"));
         mvc.perform(post("/api/v1/portfolios/" + other + "/integrations").with(as(admin)).with(csrf())
-                .contentType("application/json").content("{\"name\":\"IBM\"}"))
+                        .contentType("application/json").content("{\"name\":\"IBM\"}"))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.credentialSource").value("PROPERTIES"))
                 .andExpect(content().string(not(containsString("test-secret"))));
         mvc.perform(post("/api/v1/portfolios/" + other + "/integrations").with(as(admin)).with(csrf())
@@ -95,7 +116,7 @@ class IntegrationModuleTests {
     @Test
     void ownerCanCreateReplaceAndDeactivateTargetButOtherReadersCannot() throws Exception {
         var created = mvc.perform(post("/api/v1/projects/" + projectId + "/targets").with(as(owner)).with(csrf())
-                .contentType("application/json").content(json.writeValueAsString(new CreateTarget(UUID.fromString(integrationId), configuration()))))
+                        .contentType("application/json").content(json.writeValueAsString(new CreateTarget(UUID.fromString(integrationId), configuration()))))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.active").value(true)).andReturn();
         String id = com.jayway.jsonpath.JsonPath.read(created.getResponse().getContentAsString(), "$.id");
         portfolios.addMember(principal(owner), portfolioId, new PortfolioDtos.AddMember(UUID.fromString(stranger.getId()), PortfolioRole.EDITOR));
@@ -141,20 +162,20 @@ class IntegrationModuleTests {
         String other = portfolios.create(principal(stranger), new PortfolioDtos.Create("Other", null)).id();
         String otherIntegration = service.create(principal(admin), other, new CreateIntegration("Other IBM")).id();
         mvc.perform(post("/api/v1/projects/" + projectId + "/targets").with(as(owner)).with(csrf())
-                .contentType("application/json").content(json.writeValueAsString(new CreateTarget(UUID.fromString(otherIntegration), configuration()))))
+                        .contentType("application/json").content(json.writeValueAsString(new CreateTarget(UUID.fromString(otherIntegration), configuration()))))
                 .andExpect(status().isNotFound());
         mvc.perform(post("/api/v1/projects/" + projectId + "/targets").with(as(admin)).with(csrf())
-                .contentType("application/json").content(json.writeValueAsString(new CreateTarget(UUID.fromString(otherIntegration), configuration()))))
+                        .contentType("application/json").content(json.writeValueAsString(new CreateTarget(UUID.fromString(otherIntegration), configuration()))))
                 .andExpect(status().isUnprocessableEntity());
         for (String value : List.of("../escape", "bad?id")) {
             var bad = new TargetConfig("Target", EnvironmentType.DRAFT, "assistant", value, null, null, null, "2021-11-27", "2024-08-25");
             mvc.perform(post("/api/v1/projects/" + projectId + "/targets").with(as(owner)).with(csrf())
-                    .contentType("application/json").content(json.writeValueAsString(new CreateTarget(UUID.fromString(integrationId), bad))))
+                            .contentType("application/json").content(json.writeValueAsString(new CreateTarget(UUID.fromString(integrationId), bad))))
                     .andExpect(status().isBadRequest());
         }
         var badDate = new TargetConfig("Target", EnvironmentType.DRAFT, "assistant", "draft", null, null, null, "2021-02-30", "2024-08-25");
         mvc.perform(post("/api/v1/projects/" + projectId + "/targets").with(as(owner)).with(csrf())
-                .contentType("application/json").content(json.writeValueAsString(new CreateTarget(UUID.fromString(integrationId), badDate))))
+                        .contentType("application/json").content(json.writeValueAsString(new CreateTarget(UUID.fromString(integrationId), badDate))))
                 .andExpect(status().isBadRequest());
     }
 
@@ -193,12 +214,22 @@ class IntegrationModuleTests {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.successful").value(true));
     }
 
-    private String createTarget() { return service.createTarget(principal(owner), projectId, new CreateTarget(UUID.fromString(integrationId), configuration())).id(); }
+    private String createTarget() {
+        return service.createTarget(principal(owner), projectId, new CreateTarget(UUID.fromString(integrationId), configuration())).id();
+    }
+
     private static TargetConfig configuration() {
         return new TargetConfig("Target", EnvironmentType.DRAFT, "assistant", "draft", "workspace", "dialog", "action", "2021-11-27", "2024-08-25");
     }
-    private AccountUser user(boolean admin) { return users.saveAndFlush(new AccountUser("Test", UUID.randomUUID() + "@example.invalid", "unused", admin)); }
-    private static AccountPrincipal principal(AccountUser user) { return new AccountPrincipal(user.getId(), user.getAuthVersion()); }
+
+    private AccountUser user(boolean admin) {
+        return users.saveAndFlush(new AccountUser("Test", UUID.randomUUID() + "@example.invalid", "unused", admin));
+    }
+
+    private static AccountPrincipal principal(AccountUser user) {
+        return new AccountPrincipal(user.getId(), user.getAuthVersion());
+    }
+
     private static RequestPostProcessor as(AccountUser user) {
         return authentication(UsernamePasswordAuthenticationToken.authenticated(principal(user), null,
                 List.of(new SimpleGrantedAuthority(user.isAdmin() ? "ROLE_ADMIN" : "ROLE_USER"))));

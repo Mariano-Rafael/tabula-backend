@@ -39,7 +39,8 @@ public class ConnectionTestService {
     public ProbeResult integration(AccountPrincipal actor, String id) {
         integrations.integrationForProbe(actor, id);
         var c = clients.clients(clients.reference(id));
-        var one = new IbmV1ReadClient(c.http()); var two = new IbmV2ReadClient(c.http());
+        var one = new IbmV1ReadClient(c.http());
+        var two = new IbmV2ReadClient(c.http());
         return probe(c.tokens(), token -> List.of(check(c.tokens(), "V1_WORKSPACES", () -> one.probe(settings.v1Version(), token)),
                 check(c.tokens(), "V2_ASSISTANTS", () -> two.probe(settings.v2Version(), token))));
     }
@@ -53,8 +54,10 @@ public class ConnectionTestService {
     public ProbeResult configuredTarget(TargetConfig c) {
         return configuredTarget(c, clients.clients(null));
     }
+
     private ProbeResult configuredTarget(TargetConfig c, IbmClientFactory.Clients client) {
-        var v1 = new IbmV1ReadClient(client.http()); var v2 = new IbmV2ReadClient(client.http());
+        var v1 = new IbmV1ReadClient(client.http());
+        var v2 = new IbmV2ReadClient(client.http());
         return probe(client.tokens(), token -> {
             List<Check> checks = new ArrayList<>();
             checks.add(optional(client.tokens(), "DIALOG_WORKSPACE", c.dialogWorkspaceId(), () -> v1.workspace(c.dialogWorkspaceId(), c.v1Version(), token)));

@@ -13,7 +13,9 @@ import com.tabula.tabula_backend.integration.service.*;
 import com.tabula.tabula_backend.portfolio.dto.PortfolioDtos;
 import com.tabula.tabula_backend.portfolio.repository.*;
 import com.tabula.tabula_backend.portfolio.service.PortfolioService;
+
 import java.util.*;
+
 import org.bson.Document;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -24,7 +26,9 @@ import org.springframework.data.domain.PageRequest;
 import static com.mongodb.client.model.Filters.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Opt-in: mutates configured IBM test Draft skills, verifies and restores original content. */
+/**
+ * Opt-in: mutates configured IBM test Draft skills, verifies and restores original content.
+ */
 @EnabledIfSystemProperty(named = "tabula.skill.write.verify", matches = "true")
 @SpringBootTest(properties = {
         "spring.config.location=file:src/main/resources/application.properties", "app.bootstrap-admin.enabled=false",
@@ -32,38 +36,63 @@ import static org.assertj.core.api.Assertions.assertThat;
         "spring.mongodb.connect-timeout=5s", "spring.mongodb.socket-timeout=10s"
 })
 class RealIbmSkillWriteTests {
-    @Autowired MongoClient mongo;
-    @Value("${spring.mongodb.database}") String mongoDatabase;
-    @Autowired UserRepository users;
-    @Autowired PortfolioService portfolios;
-    @Autowired PortfolioRepository portfolioRepository;
-    @Autowired PortfolioMemberRepository members;
-    @Autowired ProjectRepository projects;
-    @Autowired IntegrationService integrations;
-    @Autowired IbmIntegrationRepository integrationRepository;
-    @Autowired IbmTargetRepository targets;
-    @Autowired IbmSettings settings;
-    @Autowired FlowService service;
-    @Autowired FlowMetadataService metadata;
-    @Autowired FlowRepository flows;
-    @Autowired FlowVersionRepository versions;
-    @Autowired FlowWriteRepository outbox;
-    @Autowired FlowDocumentStore documents;
-    @Autowired FlowJsonCodec json;
-    @Autowired SkillWriteService skillWrites;
-    @Autowired org.springframework.jdbc.core.JdbcTemplate sql;
+    @Autowired
+    MongoClient mongo;
+    @Value("${spring.mongodb.database}")
+    String mongoDatabase;
+    @Autowired
+    UserRepository users;
+    @Autowired
+    PortfolioService portfolios;
+    @Autowired
+    PortfolioRepository portfolioRepository;
+    @Autowired
+    PortfolioMemberRepository members;
+    @Autowired
+    ProjectRepository projects;
+    @Autowired
+    IntegrationService integrations;
+    @Autowired
+    IbmIntegrationRepository integrationRepository;
+    @Autowired
+    IbmTargetRepository targets;
+    @Autowired
+    IbmSettings settings;
+    @Autowired
+    FlowService service;
+    @Autowired
+    FlowMetadataService metadata;
+    @Autowired
+    FlowRepository flows;
+    @Autowired
+    FlowVersionRepository versions;
+    @Autowired
+    FlowWriteRepository outbox;
+    @Autowired
+    FlowDocumentStore documents;
+    @Autowired
+    FlowJsonCodec json;
+    @Autowired
+    SkillWriteService skillWrites;
+    @Autowired
+    org.springframework.jdbc.core.JdbcTemplate sql;
 
-    @Autowired IbmFlowExportService exports;
-    @Autowired tools.jackson.databind.ObjectMapper mapper;
-    @Autowired com.tabula.tabula_backend.integration.client.IbmSkillWriteGateway writeGateway;
-    @Autowired SkillWriteLedger ledger;
+    @Autowired
+    IbmFlowExportService exports;
+    @Autowired
+    tools.jackson.databind.ObjectMapper mapper;
+    @Autowired
+    com.tabula.tabula_backend.integration.client.IbmSkillWriteGateway writeGateway;
+    @Autowired
+    SkillWriteLedger ledger;
 
     @Test
     @EnabledIfSystemProperty(named = "tabula.skill.write.recover", matches = "true")
     void resumeAndRestorePreservedOperation() throws Exception {
         String id = System.getProperty("tabula.skill.write.recovery-id", "");
         UUID.fromString(id);
-        var row = ledger.get(id); var v = row.view();
+        var row = ledger.get(id);
+        var v = row.view();
         var account = users.findById(v.createdBy()).orElseThrow();
         assertThat(account.getEmail()).startsWith("ibm-write-").endsWith("@example.invalid");
         var actor = new AccountPrincipal(v.createdBy(), account.getAuthVersion());
@@ -83,17 +112,25 @@ class RealIbmSkillWriteTests {
         var db = mongo.getDatabase(mongoDatabase);
         String portfolioId = portfolios.project(actor, v.projectId()).portfolioId();
         String integrationId = integrations.target(actor, v.targetId()).integrationId();
-        for (var op : skillWrites.list(actor, v.projectId(), 0, 100).content()) sql.update("DELETE FROM ibm_skill_write_locks WHERE operation_id=?", op.id());
+        for (var op : skillWrites.list(actor, v.projectId(), 0, 100).content()) {
+            sql.update("DELETE FROM ibm_skill_write_locks WHERE operation_id=?", op.id());
+        }
         db.getCollection("ibm_skill_write_documents").deleteMany(eq("projectId", v.projectId()));
         sql.update("DELETE FROM ibm_skill_writes WHERE project_id=?", v.projectId());
         for (var flow : flows.findInProject(v.projectId(), true, PageRequest.of(0, 100))) {
             db.getCollection("flow_documents").deleteMany(and(eq("portfolioId", portfolioId), eq("flowId", flow.getId())));
             db.getCollection("flow_drafts").deleteOne(and(eq("portfolioId", portfolioId), eq("_id", flow.getId())));
-            for (var version : versions.findByFlowId(flow.getId(), PageRequest.of(0, 100))) { outbox.deleteById(version.getId()); versions.deleteById(version.getId()); }
+            for (var version : versions.findByFlowId(flow.getId(), PageRequest.of(0, 100))) {
+                outbox.deleteById(version.getId());
+                versions.deleteById(version.getId());
+            }
             flows.deleteById(flow.getId());
         }
-        targets.deleteById(v.targetId()); integrationRepository.deleteById(integrationId); projects.deleteById(v.projectId());
-        members.deleteAll(members.findByPortfolioId(portfolioId, PageRequest.of(0, 100)).getContent()); portfolioRepository.deleteById(portfolioId);
+        targets.deleteById(v.targetId());
+        integrationRepository.deleteById(integrationId);
+        projects.deleteById(v.projectId());
+        members.deleteAll(members.findByPortfolioId(portfolioId, PageRequest.of(0, 100)).getContent());
+        portfolioRepository.deleteById(portfolioId);
         users.deleteById(v.createdBy());
         System.out.println("IBM_WRITE_RECOVERY " + type + " TEMPORARY_RECORDS_CLEANED OK");
     }
@@ -107,19 +144,38 @@ class RealIbmSkillWriteTests {
             var v = row.view();
             System.out.println("IBM_WRITE_RECOVERY LOCAL_OPERATION " + v.id() + " " + v.type() + " " + v.state() + " " + v.errorCode());
             var binding = mapper.readValue(row.bindingJson(), com.tabula.tabula_backend.integration.dto.SkillWriteDtos.Binding.class);
-            try { System.out.println("IBM_WRITE_RECOVERY REMOTE_SKILL_STATUS " + writeGateway.status(binding).get("status")); }
-            catch (IntegrationException ex) { System.out.println("IBM_WRITE_RECOVERY STATUS_ERROR " + ex.code()); }
+            try {
+                System.out.println("IBM_WRITE_RECOVERY REMOTE_SKILL_STATUS " + writeGateway.status(binding).get("status"));
+            } catch (IntegrationException ex) {
+                System.out.println("IBM_WRITE_RECOVERY STATUS_ERROR " + ex.code());
+            }
             var actor = new AccountPrincipal(v.createdBy(), users.findById(v.createdBy()).orElseThrow().getAuthVersion());
-            try { System.out.println("IBM_WRITE_RECOVERY RECONCILED_STATE " + skillWrites.reconcile(actor, v.id()).state()); }
-            catch (IntegrationException ex) { System.out.println("IBM_WRITE_RECOVERY RECONCILE_ERROR " + ex.code()); }
+            try {
+                System.out.println("IBM_WRITE_RECOVERY RECONCILED_STATE " + skillWrites.reconcile(actor, v.id()).state());
+            } catch (IntegrationException ex) {
+                System.out.println("IBM_WRITE_RECOVERY RECONCILE_ERROR " + ex.code());
+            }
         }
     }
 
-    @Test void dialogDraftUpdateAndRestore() throws Exception { verifyType(FlowType.DIALOG); }
-    @Test void actionDraftUpdateAndRestore() throws Exception { verifyType(FlowType.ACTION); }
-    @Test void dialogNodeDeleteAndRecreate() throws Exception { verifyType(FlowType.DIALOG, true); }
+    @Test
+    void dialogDraftUpdateAndRestore() throws Exception {
+        verifyType(FlowType.DIALOG);
+    }
 
-    private void verifyType(FlowType type) throws Exception { verifyType(type, false); }
+    @Test
+    void actionDraftUpdateAndRestore() throws Exception {
+        verifyType(FlowType.ACTION);
+    }
+
+    @Test
+    void dialogNodeDeleteAndRecreate() throws Exception {
+        verifyType(FlowType.DIALOG, true);
+    }
+
+    private void verifyType(FlowType type) throws Exception {
+        verifyType(type, false);
+    }
 
     @SuppressWarnings("unchecked")
     private void verifyType(FlowType type, boolean nodeLifecycle) throws Exception {
@@ -156,7 +212,9 @@ class RealIbmSkillWriteTests {
                 temporary.put("title", "Tabula deletion recreation test");
                 temporary.put("conditions", "false");
                 temporary.put("disambiguation_opt_out", true);
-                for (String field : List.of("parent", "previous_sibling", "next_step", "context", "actions", "metadata", "user_label", "created", "updated")) temporary.remove(field);
+                for (String field : List.of("parent", "previous_sibling", "next_step", "context", "actions", "metadata", "user_label", "created", "updated")) {
+                    temporary.remove(field);
+                }
                 var roots = items.stream().filter(n -> n.get("parent") == null).toList();
                 var predecessors = roots.stream().map(n -> n.get("previous_sibling")).filter(Objects::nonNull).toList();
                 var tails = roots.stream().filter(n -> !predecessors.contains(n.get("dialog_node"))).toList();
@@ -226,53 +284,86 @@ class RealIbmSkillWriteTests {
                     safeToClean = true;
                     System.out.println("IBM_WRITE_REAL " + type + " ORIGINAL_CONTENT_RESTORED OK");
                 }
-                if (!safeToClean) System.out.println("IBM_WRITE_REAL " + type + " RECOVERY_REQUIRED_LOCAL_OPERATION " + operation.id());
+                if (!safeToClean) {
+                    System.out.println("IBM_WRITE_REAL " + type + " RECOVERY_REQUIRED_LOCAL_OPERATION " + operation.id());
+                }
             }
         } finally {
             if (safeToClean) {
                 if (projectId != null) {
-                    for (var op : skillWrites.list(actor, projectId, 0, 100).content()) sql.update("DELETE FROM ibm_skill_write_locks WHERE operation_id=?", op.id());
+                    for (var op : skillWrites.list(actor, projectId, 0, 100).content()) {
+                        sql.update("DELETE FROM ibm_skill_write_locks WHERE operation_id=?", op.id());
+                    }
                     db.getCollection("ibm_skill_write_documents").deleteMany(eq("projectId", projectId));
                     sql.update("DELETE FROM ibm_skill_writes WHERE project_id=?", projectId);
                     for (var flow : flows.findInProject(projectId, true, PageRequest.of(0, 100))) {
                         db.getCollection("flow_documents").deleteMany(and(eq("portfolioId", portfolioId), eq("flowId", flow.getId())));
                         db.getCollection("flow_drafts").deleteOne(and(eq("portfolioId", portfolioId), eq("_id", flow.getId())));
-                        for (var version : versions.findByFlowId(flow.getId(), PageRequest.of(0, 100))) { outbox.deleteById(version.getId()); versions.deleteById(version.getId()); }
+                        for (var version : versions.findByFlowId(flow.getId(), PageRequest.of(0, 100))) {
+                            outbox.deleteById(version.getId());
+                            versions.deleteById(version.getId());
+                        }
                         flows.deleteById(flow.getId());
                     }
                 }
-                if (targetId != null) targets.deleteById(targetId);
-                if (integrationId != null) integrationRepository.deleteById(integrationId);
-                if (projectId != null) projects.deleteById(projectId);
-                if (portfolioId != null) { members.deleteAll(members.findByPortfolioId(portfolioId, PageRequest.of(0, 100)).getContent()); portfolioRepository.deleteById(portfolioId); }
-                if (users.existsById(user.getId())) users.deleteById(user.getId());
+                if (targetId != null) {
+                    targets.deleteById(targetId);
+                }
+                if (integrationId != null) {
+                    integrationRepository.deleteById(integrationId);
+                }
+                if (projectId != null) {
+                    projects.deleteById(projectId);
+                }
+                if (portfolioId != null) {
+                    members.deleteAll(members.findByPortfolioId(portfolioId, PageRequest.of(0, 100)).getContent());
+                    portfolioRepository.deleteById(portfolioId);
+                }
+                if (users.existsById(user.getId())) {
+                    users.deleteById(user.getId());
+                }
                 System.out.println("IBM_WRITE_REAL " + type + " TEMPORARY_RECORDS_CLEANED OK");
             } else {
                 System.out.println("IBM_WRITE_REAL " + type + " RECOVERY_PRESERVED_LOCAL_PROJECT " + projectId);
             }
         }
     }
+
     private com.tabula.tabula_backend.integration.dto.SkillWriteDtos.View applyAndWait(AccountPrincipal actor, String id, FlowType type) throws Exception {
         var current = skillWrites.apply(actor, id);
         for (int attempt = 0; attempt < 60; attempt++) {
-            if (Set.of("SUCCEEDED", "FAILED", "CONFLICT").contains(current.state())) return current;
-            if (attempt % 5 == 0) System.out.println("IBM_WRITE_REAL " + type + " WAIT " + current.state() + " " + (current.errorCode() == null ? "OK" : current.errorCode()));
+            if (Set.of("SUCCEEDED", "FAILED", "CONFLICT").contains(current.state())) {
+                return current;
+            }
+            if (attempt % 5 == 0) {
+                System.out.println("IBM_WRITE_REAL " + type + " WAIT " + current.state() + " " + (current.errorCode() == null ? "OK" : current.errorCode()));
+            }
             Thread.sleep(2000);
-            try { current = "READY".equals(current.state()) ? skillWrites.apply(actor, id) : skillWrites.reconcile(actor, id); }
-            catch (IntegrationException ex) {
+            try {
+                current = "READY".equals(current.state()) ? skillWrites.apply(actor, id) : skillWrites.reconcile(actor, id);
+            } catch (IntegrationException ex) {
                 if ("IBM_RATE_LIMITED".equals(ex.code())) {
-                    System.out.println("IBM_WRITE_REAL " + type + " READ_RATE_LIMIT_BACKOFF"); Thread.sleep(15_000);
-                } else if (!"IBM_EXPORT_PENDING".equals(ex.code())) throw ex;
+                    System.out.println("IBM_WRITE_REAL " + type + " READ_RATE_LIMIT_BACKOFF");
+                    Thread.sleep(15_000);
+                } else if (!"IBM_EXPORT_PENDING".equals(ex.code())) {
+                    throw ex;
+                }
             }
         }
         return current;
     }
+
     private <T> T retryExport(java.util.concurrent.Callable<T> call) throws Exception {
         for (int attempt = 0; ; attempt++) {
-            try { return call.call(); }
-            catch (IntegrationException ex) {
-                if (!Set.of("IBM_EXPORT_PENDING", "IBM_RATE_LIMITED").contains(ex.code()) || attempt >= 20) throw ex;
-                if ("IBM_RATE_LIMITED".equals(ex.code())) System.out.println("IBM_WRITE_REAL READ_RATE_LIMIT_BACKOFF");
+            try {
+                return call.call();
+            } catch (IntegrationException ex) {
+                if (!Set.of("IBM_EXPORT_PENDING", "IBM_RATE_LIMITED").contains(ex.code()) || attempt >= 20) {
+                    throw ex;
+                }
+                if ("IBM_RATE_LIMITED".equals(ex.code())) {
+                    System.out.println("IBM_WRITE_REAL READ_RATE_LIMIT_BACKOFF");
+                }
                 Thread.sleep("IBM_RATE_LIMITED".equals(ex.code()) ? 15_000 : 3000);
             }
         }

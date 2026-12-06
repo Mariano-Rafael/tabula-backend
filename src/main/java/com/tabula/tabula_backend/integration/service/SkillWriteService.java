@@ -107,33 +107,49 @@ public class SkillWriteService {
         return row.view();
     }
 
-    /** Freezes translated editor content using the same backup, locks and apply/reconcile protocol. */
-    public View prepareDiagram(AccountPrincipal actor,String projectId,String targetId,String versionId,String skillJson,String requestKey) {
-        portfolios.requireProjectEditing(actor,projectId);
-        if(sql.queryForObject("SELECT COUNT(*) FROM diagram_versions v JOIN diagram_flows f ON f.flow_id=v.flow_id WHERE v.id=? AND v.project_id=? AND f.target_id=?",
-                Integer.class,versionId,projectId,targetId)!=1) throw error(HttpStatus.NOT_FOUND,"FLOW_VERSION_MISMATCH");
-        String key=FlowService.key(requestKey);
-        codec.validate(skillJson,FlowType.DIALOG);
-        String candidate=workspace(parse(skillJson));
-        String hash=codec.requestHash(Map.of("operation","EDITOR_DIALOG","targetId",targetId,"versionId",versionId,"candidate",codec.checksum(candidate)));
-        var replay=ledger.existing(projectId,key);
-        if(replay.isPresent()) {
-            if(!hash.equals(replay.get().requestHash())) throw error(HttpStatus.CONFLICT,"IDEMPOTENCY_CONFLICT");
+    /**
+     * Freezes translated editor content using the same backup, locks and apply/reconcile protocol.
+     */
+    public View prepareDiagram(AccountPrincipal actor, String projectId, String targetId, String versionId, String skillJson, String requestKey) {
+        portfolios.requireProjectEditing(actor, projectId);
+        if (sql.queryForObject("SELECT COUNT(*) FROM diagram_versions v JOIN diagram_flows f ON f.flow_id=v.flow_id WHERE v.id=? AND v.project_id=? AND f.target_id=?",
+                Integer.class, versionId, projectId, targetId) != 1) {
+            throw error(HttpStatus.NOT_FOUND, "FLOW_VERSION_MISMATCH");
+        }
+        String key = FlowService.key(requestKey);
+        codec.validate(skillJson, FlowType.DIALOG);
+        String candidate = workspace(parse(skillJson));
+        String hash = codec.requestHash(Map.of("operation", "EDITOR_DIALOG", "targetId", targetId, "versionId", versionId, "candidate", codec.checksum(candidate)));
+        var replay = ledger.existing(projectId, key);
+        if (replay.isPresent()) {
+            if (!hash.equals(replay.get().requestHash())) {
+                throw error(HttpStatus.CONFLICT, "IDEMPOTENCY_CONFLICT");
+            }
             return replay.get().view();
         }
-        var target=integrations.targetForExport(actor,targetId);
-        if(!projectId.equals(target.projectId())) throw error(HttpStatus.NOT_FOUND,"TARGET_PROJECT_MISMATCH");
-        var c=target.configuration();
-        if(c.environmentType()!=EnvironmentType.DRAFT) throw error(HttpStatus.CONFLICT,"IBM_DRAFT_REQUIRED");
-        if(c.assistantId()==null||c.dialogSkillId()==null) throw error(HttpStatus.UNPROCESSABLE_ENTITY,"IBM_SKILL_REQUIRED");
-        var binding=new Binding(c.assistantId(),c.dialogSkillId(),c.v2Version(),integrations.connectionReference(target.integrationId()));
-        String baseline=workspace(export(binding,"DIALOG"));
-        String id=UUID.randomUUID().toString();
-        var view=new View(id,projectId,targetId,versionId,"DIALOG","PREPARING",codec.checksum(baseline),codec.checksum(candidate),actor.id(),Instant.now().toString(),null);
-        ledger.insert(new Row(view,codec.encode(binding),resourceHash(binding),hash,SkillWriteLedger.deadline()),key);
+        var target = integrations.targetForExport(actor, targetId);
+        if (!projectId.equals(target.projectId())) {
+            throw error(HttpStatus.NOT_FOUND, "TARGET_PROJECT_MISMATCH");
+        }
+        var c = target.configuration();
+        if (c.environmentType() != EnvironmentType.DRAFT) {
+            throw error(HttpStatus.CONFLICT, "IBM_DRAFT_REQUIRED");
+        }
+        if (c.assistantId() == null || c.dialogSkillId() == null) {
+            throw error(HttpStatus.UNPROCESSABLE_ENTITY, "IBM_SKILL_REQUIRED");
+        }
+        var binding = new Binding(c.assistantId(), c.dialogSkillId(), c.v2Version(), integrations.connectionReference(target.integrationId()));
+        String baseline = workspace(export(binding, "DIALOG"));
+        String id = UUID.randomUUID().toString();
+        var view = new View(id, projectId, targetId, versionId, "DIALOG", "PREPARING", codec.checksum(baseline), codec.checksum(candidate), actor.id(), Instant.now().toString(), null);
+        ledger.insert(new Row(view, codec.encode(binding), resourceHash(binding), hash, SkillWriteLedger.deadline()), key);
         try {
-            documents.put(new Documents(id,projectId,baseline,candidate)); ledger.ready(id);
-        } catch(RuntimeException ex) { ledger.finish(id,"FAILED","IBM_WRITE_DOCUMENT_UNAVAILABLE"); throw ex; }
+            documents.put(new Documents(id, projectId, baseline, candidate));
+            ledger.ready(id);
+        } catch (RuntimeException ex) {
+            ledger.finish(id, "FAILED", "IBM_WRITE_DOCUMENT_UNAVAILABLE");
+            throw ex;
+        }
         return ledger.get(id).view();
     }
 
@@ -236,12 +252,18 @@ public class SkillWriteService {
             throw error(HttpStatus.CONFLICT, "IBM_WRITE_TARGET_CHANGED");
         }
         if (active) {
-            var editorFlows=sql.queryForList("SELECT flow_id FROM diagram_versions WHERE id=?",String.class,row.view().versionId());
-            if(!editorFlows.isEmpty()) versions.editable(actor,editorFlows.getFirst());
-            var links=sql.queryForList("SELECT f.target_id FROM diagram_flows f JOIN diagram_versions v ON v.flow_id=f.flow_id WHERE v.id=?",String.class,row.view().versionId());
-            if(!links.isEmpty()&&!Objects.equals(links.getFirst(),row.view().targetId())) throw error(HttpStatus.CONFLICT,"IBM_WRITE_TARGET_CHANGED");
+            var editorFlows = sql.queryForList("SELECT flow_id FROM diagram_versions WHERE id=?", String.class, row.view().versionId());
+            if (!editorFlows.isEmpty()) {
+                versions.editable(actor, editorFlows.getFirst());
+            }
+            var links = sql.queryForList("SELECT f.target_id FROM diagram_flows f JOIN diagram_versions v ON v.flow_id=f.flow_id WHERE v.id=?", String.class, row.view().versionId());
+            if (!links.isEmpty() && !Objects.equals(links.getFirst(), row.view().targetId())) {
+                throw error(HttpStatus.CONFLICT, "IBM_WRITE_TARGET_CHANGED");
+            }
             var target = integrations.targetForExport(actor, row.view().targetId());
-            if (!Objects.equals(b.connection(), integrations.connectionReference(target.integrationId()))) throw error(HttpStatus.CONFLICT, "IBM_WRITE_TARGET_CHANGED");
+            if (!Objects.equals(b.connection(), integrations.connectionReference(target.integrationId()))) {
+                throw error(HttpStatus.CONFLICT, "IBM_WRITE_TARGET_CHANGED");
+            }
             var current = target.configuration();
             String skill = "DIALOG".equals(row.view().type()) ? current.dialogSkillId() : current.actionSkillId();
             if (current.environmentType() != EnvironmentType.DRAFT || !Objects.equals(b.assistantId(), current.assistantId())
@@ -255,10 +277,12 @@ public class SkillWriteService {
     private String resourceHash(Binding b) {
         return codec.requestHash(Map.of("endpoint", b.connection() == null ? settings.serviceUrl() : b.connection().serviceUrl(), "assistant", b.assistantId(), "skill", b.skillId()));
     }
+
     private Map<String, Object> export(Binding b, String type) {
         return b.connection() == null ? exports.exportSkill(b.assistantId(), b.skillId(), b.version(), type)
                 : exports.exportSkill(b.assistantId(), b.skillId(), b.version(), type, b.connection());
     }
+
     private Documents verified(Row row) {
         var d = documents.get(row.view().projectId(), row.view().id());
         if (!d.id().equals(row.view().id()) || !d.projectId().equals(row.view().projectId())

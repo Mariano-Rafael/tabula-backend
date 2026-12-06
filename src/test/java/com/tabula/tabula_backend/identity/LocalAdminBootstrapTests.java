@@ -3,8 +3,10 @@ package com.tabula.tabula_backend.identity;
 import com.jayway.jsonpath.JsonPath;
 import com.tabula.tabula_backend.identity.repository.UserRepository;
 import com.tabula.tabula_backend.identity.service.AccountService;
+
 import java.util.Map;
 import javax.sql.DataSource;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -21,7 +23,9 @@ import static org.springframework.security.test.web.servlet.setup.SecurityMockMv
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-/** Administrative opt-in operation: creates the first PERMANENT account through the startup runner. */
+/**
+ * Administrative opt-in operation: creates the first PERMANENT account through the startup runner.
+ */
 @EnabledIfSystemProperty(named = "tabula.admin.bootstrap.verify", matches = "true")
 @SpringBootTest(properties = {
         "spring.config.location=file:src/main/resources/application.properties",
@@ -30,13 +34,20 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.main.banner-mode=off"
 })
 class LocalAdminBootstrapTests {
-    @Autowired WebApplicationContext context;
-    @Autowired UserRepository users;
-    @Autowired PasswordEncoder passwords;
-    @Autowired ObjectMapper json;
-    @Autowired DataSource dataSource;
-    @Value("${app.bootstrap-admin.email}") String email;
-    @Value("${app.bootstrap-admin.password}") String password;
+    @Autowired
+    WebApplicationContext context;
+    @Autowired
+    UserRepository users;
+    @Autowired
+    PasswordEncoder passwords;
+    @Autowired
+    ObjectMapper json;
+    @Autowired
+    DataSource dataSource;
+    @Value("${app.bootstrap-admin.email}")
+    String email;
+    @Value("${app.bootstrap-admin.password}")
+    String password;
 
     @Test
     void configuredPermanentAdminExistsAndCanLogin() throws Exception {

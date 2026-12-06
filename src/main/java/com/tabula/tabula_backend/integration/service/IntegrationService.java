@@ -49,32 +49,51 @@ public class IntegrationService {
         }
         var integration = new IbmIntegration(portfolioId, name(input.name()));
         if (custom) {
-            if (input.serviceUrl() == null || input.apiKey() == null) throw error(HttpStatus.BAD_REQUEST, "IBM_CONNECTION_FIELDS_REQUIRED", "Informe serviceUrl e apiKey juntos.");
+            if (input.serviceUrl() == null || input.apiKey() == null) {
+                throw error(HttpStatus.BAD_REQUEST, "IBM_CONNECTION_FIELDS_REQUIRED", "Informe serviceUrl e apiKey juntos.");
+            }
             String endpoint;
-            try { endpoint = com.tabula.tabula_backend.integration.client.IbmEndpointPolicy.base(input.serviceUrl()).toString(); }
-            catch (IntegrationException ex) { throw error(HttpStatus.BAD_REQUEST, "INVALID_IBM_SERVICE_URL", "Informe um endpoint público HTTPS da IBM Cloud."); }
+            try {
+                endpoint = com.tabula.tabula_backend.integration.client.IbmEndpointPolicy.base(input.serviceUrl()).toString();
+            } catch (IntegrationException ex) {
+                throw error(HttpStatus.BAD_REQUEST, "INVALID_IBM_SERVICE_URL", "Informe um endpoint público HTTPS da IBM Cloud.");
+            }
             integration.configureConnection(endpoint, null);
             integration.configureConnection(endpoint, cipher.encrypt(apiKey(input.apiKey()), integration.credentialContext()));
         }
         return IntegrationView.from(integrations.save(integration));
     }
+
     public IntegrationView rotateCredential(AccountPrincipal actor, String id, RotateCredential input) {
         var integration = integration(id);
         portfolios.requirePortfolioManagement(actor, integration.getPortfolioId());
-        if (!"DATABASE".equals(integration.getCredentialSource())) throw error(HttpStatus.CONFLICT, "IBM_LEGACY_CREDENTIAL", "A credencial compartilhada é administrada no servidor.");
+        if (!"DATABASE".equals(integration.getCredentialSource())) {
+            throw error(HttpStatus.CONFLICT, "IBM_LEGACY_CREDENTIAL", "A credencial compartilhada é administrada no servidor.");
+        }
         integration.rotateCredential(cipher.encrypt(apiKey(input.apiKey()), integration.credentialContext()));
         return IntegrationView.from(integration);
     }
-    /** Internal use after caller authorization. Reference contains no credential. */
+
+    /**
+     * Internal use after caller authorization. Reference contains no credential.
+     */
     @Transactional(readOnly = true)
-    public com.tabula.tabula_backend.integration.client.IbmConnectionRef connectionReference(String integrationId) { return clientFactory.reference(integrationId); }
+    public com.tabula.tabula_backend.integration.client.IbmConnectionRef connectionReference(String integrationId) {
+        return clientFactory.reference(integrationId);
+    }
+
     private String apiKey(String value) {
-        if (value == null || !value.matches("[\\x21-\\x7e]{1,2048}")) throw error(HttpStatus.BAD_REQUEST, "INVALID_IBM_API_KEY", "Informe uma API key válida sem espaços ou caracteres de controle.");
+        if (value == null || !value.matches("[\\x21-\\x7e]{1,2048}")) {
+            throw error(HttpStatus.BAD_REQUEST, "INVALID_IBM_API_KEY", "Informe uma API key válida sem espaços ou caracteres de controle.");
+        }
         return value;
     }
+
     public TargetConfig defaults(AccountPrincipal actor, String id, EnvironmentType type, com.tabula.tabula_backend.integration.config.IbmSettings settings) {
         var i = integrationForProbe(actor, id);
-        if ("PROPERTIES".equals(i.credentialSource())) return settings.targetDefaults(type);
+        if ("PROPERTIES".equals(i.credentialSource())) {
+            return settings.targetDefaults(type);
+        }
         return new TargetConfig("IBM " + type.name(), type, null, null, null, null, null, settings.v1Version(), settings.v2Version());
     }
 

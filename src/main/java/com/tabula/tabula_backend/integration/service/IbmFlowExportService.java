@@ -21,6 +21,7 @@ public class IbmFlowExportService {
     public IbmFlowExportService(IntegrationService integrations, IbmHttpTransport http, IbmTokenProvider tokens) {
         this(integrations, http, tokens, null);
     }
+
     @org.springframework.beans.factory.annotation.Autowired
     public IbmFlowExportService(IntegrationService integrations, IbmHttpTransport http, IbmTokenProvider tokens, IbmClientFactory clients) {
         this.integrations = integrations;
@@ -37,7 +38,8 @@ public class IbmFlowExportService {
         var c = target.configuration();
         var ref = clients == null ? null : clients.reference(target.integrationId());
         var client = clients == null ? new IbmClientFactory.Clients(http, tokens) : clients.clients(ref);
-        var http = client.http(); var tokens = client.tokens();
+        var http = client.http();
+        var tokens = client.tokens();
         String skillId = "DIALOG".equals(type) ? c.dialogSkillId() : c.actionSkillId();
         try {
             if (c.assistantId() != null && skillId != null) {
@@ -67,9 +69,11 @@ public class IbmFlowExportService {
     public Map<String, Object> exportSkill(String assistantId, String skillId, String version, String type) {
         return exportSkill(assistantId, skillId, version, type, null);
     }
+
     public Map<String, Object> exportSkill(String assistantId, String skillId, String version, String type, IbmConnectionRef ref) {
         var client = clients == null ? new IbmClientFactory.Clients(http, tokens) : clients.clients(ref);
-        var http = client.http(); var tokens = client.tokens();
+        var http = client.http();
+        var tokens = client.tokens();
         try {
             var result = http.getExport("/v2/assistants/" + IbmEndpointPolicy.identifier(assistantId) + "/skills_export",
                     version, tokens.token(), Map.of());
