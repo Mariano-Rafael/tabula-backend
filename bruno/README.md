@@ -59,8 +59,7 @@ criar outra escrita. A validação real encontrou rate limit na exportação usa
 
 ## Manutenção e validação
 
-`node scripts/generate-bruno.cjs` regenera as requisições e o inventário. O gerador não lê credenciais. Não edite arquivos gerados esperando preservar alterações após regeneração; mantenha exemplos pessoais em outra
-pasta.
+As requisições são mantidas manualmente nesta pasta; edite os arquivos `.bru` diretamente. Mantenha exemplos pessoais em outra pasta.
 
 Os arquivos locais de ambiente são ignorados pelo Git. Não exporte cookies, respostas privadas ou credenciais ao compartilhar a collection. A sintaxe dos scripts segue
 a [referência oficial do Bruno](https://github.com/usebruno/bruno-docs/blob/main/testing/script/javascript-reference.mdx).

@@ -1,6 +1,6 @@
 # Rotas da collection
 
-Gerado de scripts/generate-bruno.cjs. Consulte README.md antes de executar.
+Inventário mantido manualmente. Consulte README.md antes de executar.
 
 | Pasta                   | Requisicao                  | Metodo | Rota                                                                      |
 |-------------------------|-----------------------------|--------|---------------------------------------------------------------------------|
@@ -34,6 +34,7 @@ Gerado de scripts/generate-bruno.cjs. Consulte README.md antes de executar.
 | 04-ibm                  | 11-Capacidades              | GET    | /targets/{{targetId}}/capabilities                                        |
 | 04-ibm                  | 12-Testar-destino           | POST   | /targets/{{targetId}}/connection-tests                                    |
 | 04-ibm                  | 13-Rotacionar-credencial    | PUT    | /integrations/{{integrationId}}/credentials                               |
+| 04-ibm                  | 14-Score-sentimento         | POST   | /score                                                                    |
 | 05-fluxos               | 01-Importar-DIALOG          | POST   | /projects/{{projectId}}/imports                                           |
 | 05-fluxos               | 01-Importar-ACTION          | POST   | /projects/{{projectId}}/imports                                           |
 | 05-fluxos               | 02-Upload                   | POST   | /projects/{{projectId}}/flows                                             |

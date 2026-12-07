@@ -1,0 +1,36 @@
+meta {
+  name: 14-Score-sentimento
+  type: http
+  seq: 31
+}
+
+post {
+  url: {{baseUrl}}/api/v1/score
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "text": "O atendimento demorou demais e ninguém resolveu meu problema."
+  }
+}
+
+script:post-response {
+  const b = res.getBody();
+  if (res.getStatus() === 200) { bru.setVar("sentiment", b.sentiment); bru.setVar("confidence", b.confidence); }
+}
+
+tests {
+  test("Status esperado", function () {
+    expect([200]).to.include(res.getStatus());
+  });
+}
+
+docs {
+  Avalia o sentimento da frase via IBM NLP. Requer 01-auth antes (CSRF, login e renovar CSRF). A chave IBM fica no .env do servidor, nunca na collection. Retorna sentiment e confidence.
+}

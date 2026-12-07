@@ -4,7 +4,6 @@ import com.tabula.tabula_backend.integration.dto.SentimentDtos.ScoreRequest;
 import com.tabula.tabula_backend.integration.dto.SentimentDtos.SentimentView;
 import com.tabula.tabula_backend.integration.service.SentimentService;
 import jakarta.validation.Valid;
-
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;

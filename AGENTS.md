@@ -56,18 +56,18 @@ Everything else is opt-in behind a JUnit system property. `Local*` tests need My
 filled `.env`; `RealIbm*` tests hit the real IBM account and can mutate remote Draft skills (they
 restore after).
 
-| Class | Enable with |
-|---|---|
-| `LocalMysqlIdentityTests` | `-Dtabula.mysql.verify=true` |
-| `LocalMysqlPortfolioTests` | `-Dtabula.mysql.portfolio.verify=true` |
-| `LocalAdminBootstrapTests` | `-Dtabula.admin.bootstrap.verify=true` |
-| `LocalConversationTests` | `-Dtabula.conversation.local.verify=true` |
-| `LocalFlowImportTests` | `-Dtabula.flow.import.verify=true` |
-| `LocalFlowLayoutTests` | `-Dtabula.layout.local.verify=true` |
-| `LocalIbmReadTests` | `-Dtabula.ibm.read.verify=true` |
-| `LocalIbmCredentialStorageTests` | `-Dtabula.ibm.credentials.local.verify=true` |
-| `RealIbmConversationTests` | `-Dtabula.conversation.ibm.verify=true` + `IBM_TEST_MESSAGE` set |
-| `RealIbmSkillWriteTests` | `-Dtabula.skill.write.verify=true` (+ `-Dtabula.skill.write.recover=true` for the two recovery tests) |
+| Class                            | Enable with                                                                                           |
+|----------------------------------|-------------------------------------------------------------------------------------------------------|
+| `LocalMysqlIdentityTests`        | `-Dtabula.mysql.verify=true`                                                                          |
+| `LocalMysqlPortfolioTests`       | `-Dtabula.mysql.portfolio.verify=true`                                                                |
+| `LocalAdminBootstrapTests`       | `-Dtabula.admin.bootstrap.verify=true`                                                                |
+| `LocalConversationTests`         | `-Dtabula.conversation.local.verify=true`                                                             |
+| `LocalFlowImportTests`           | `-Dtabula.flow.import.verify=true`                                                                    |
+| `LocalFlowLayoutTests`           | `-Dtabula.layout.local.verify=true`                                                                   |
+| `LocalIbmReadTests`              | `-Dtabula.ibm.read.verify=true`                                                                       |
+| `LocalIbmCredentialStorageTests` | `-Dtabula.ibm.credentials.local.verify=true`                                                          |
+| `RealIbmConversationTests`       | `-Dtabula.conversation.ibm.verify=true` + `IBM_TEST_MESSAGE` set                                      |
+| `RealIbmSkillWriteTests`         | `-Dtabula.skill.write.verify=true` (+ `-Dtabula.skill.write.recover=true` for the two recovery tests) |
 
 Run a single opt-in test, e.g.:
 
@@ -75,15 +75,12 @@ Run a single opt-in test, e.g.:
 .\mvnw.cmd test -Dtest=LocalMysqlIdentityTests -Dtabula.mysql.verify=true
 ```
 
-## Bruno collection (generated)
+## Bruno collection (hand-maintained)
 
-`bruno/` is a generated collection plus `ROUTES.md` inventory. Regenerate with
-`node scripts/generate-bruno.cjs` (reads no credentials). Don't hand-edit generated files; keep
-personal examples elsewhere. The manual test workflow (CSRF order, idempotency keys, IBM rate
-limits) is in `bruno/README.md`.
+`bruno/` is a hand-maintained Bruno collection with a `ROUTES.md` inventory. The manual test
+workflow (CSRF order, idempotency keys, IBM rate limits) is in `bruno/README.md`.
 
 ## Documentation (local-only)
 
-The authoritative contract docs live in `docs/` (see `docs/README.md` for the index). They are
-**gitignored and untracked** — local reference, not committed history. Keep them in sync with
+The authoritative contract docs live in `docs/` (see `docs/README.md` for the index). They are **gitignored and untracked** — local reference, not committed history. Keep them in sync with
 contract/data/security changes.
