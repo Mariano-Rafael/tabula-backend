@@ -85,6 +85,8 @@ Inventário mantido manualmente. Consulte README.md antes de executar.
 | 05-fluxos               | Criar-canvas-local          | POST   | /projects/{{projectId}}/local-flows                                       |
 | 05-fluxos               | Salvar-canvas-local         | PUT    | /flows/{{flowId}}/draft                                                   |
 
+A biblioteca local de intenções e entidades é acessível por `GET /projects/{projectId}/nlu-library` e `PUT /projects/{projectId}/nlu-library`. O GET retorna ETag `"nlu-0"` quando vazia; o PUT exige `If-Match` com a ETag retornada e substitui a biblioteca completa. Não integra nem treina o Rasa. A coleção Bruno ainda não possui requisições para essas rotas.
+
 ## Editor atual — versões editáveis sem rascunho
 
 Use a pasta `08-editor-versoes`. A criação retorna versionId da versão 1.

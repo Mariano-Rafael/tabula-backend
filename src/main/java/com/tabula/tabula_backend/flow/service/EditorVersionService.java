@@ -271,6 +271,21 @@ public class EditorVersionService {
         return new Content(v, d.rawJson());
     }
 
+    /** Called inside the publisher's SQL transaction, after its snapshot was durably written. */
+    @org.springframework.transaction.annotation.Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void lockRuntimeVersion(String projectId, String flowId, String versionId, long revision, String checksum) {
+        var eligible = sql.query("SELECT flow_type,archived FROM flows WHERE id=? AND project_id=? FOR UPDATE",
+                (rs, n) -> "LOCAL".equals(rs.getString("flow_type")) && !rs.getBoolean("archived"), flowId, projectId);
+        if (eligible.isEmpty() || !eligible.getFirst()) {
+            throw error(HttpStatus.CONFLICT, "RUNTIME_FLOW_UNAVAILABLE");
+        }
+        var matches = sql.query("SELECT revision,checksum FROM diagram_versions WHERE id=? AND flow_id=? AND project_id=? FOR UPDATE",
+                (rs, n) -> rs.getLong("revision") == revision && checksum.equals(rs.getString("checksum")), versionId, flowId, projectId);
+        if (matches.isEmpty() || !matches.getFirst()) {
+            throw error(HttpStatus.PRECONDITION_FAILED, "RUNTIME_VERSION_CHANGED");
+        }
+    }
+
     public Content save(AccountPrincipal actor, String id, String etag, String raw) {
         var v = version(actor, id);
         metadata.editable(actor, v.flowId());

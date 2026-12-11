@@ -18,6 +18,11 @@ public class ConversationErrorHandler {
         return problem(ex.status(), ex.code(), ex.getMessage());
     }
 
+    @ExceptionHandler(com.tabula.tabula_backend.flow.service.FlowException.class)
+    public ProblemDetail flow(com.tabula.tabula_backend.flow.service.FlowException ex) {
+        return problem(ex.status(), ex.code(), ex.getMessage());
+    }
+
     @ExceptionHandler(IdentityException.class)
     public ProblemDetail identity(IdentityException ex) {
         return problem(ex.status(), ex.code(), ex.getMessage());

@@ -16,9 +16,9 @@ Portuguese.
 
 ## Modules (package-per-domain)
 
-Implemented: `identity`, `portfolio`, `integration`, `flow`, `conversation`, `history`.
-Planned only (do not create empty packages or implement): `runtime`, `diagram`, `operation`,
-`audit`, `shared`.
+Implemented: `identity`, `portfolio`, `integration`, `flow`, `conversation`, `history`, `runtime`.
+`runtime` has its own persisted-session API, separate from browser-simulation history; the frontend chat is not connected to it.
+Planned only (do not create empty packages or implement): `diagram`, `operation`, `audit`, `shared`.
 
 Each module layers `controller / service / repository / model / dto` (`integration` adds
 `client`/`config`). Repositories and entities are private to their module — access another module
@@ -74,6 +74,10 @@ Run a single opt-in test, e.g.:
 ```
 .\mvnw.cmd test -Dtest=LocalMysqlIdentityTests -Dtabula.mysql.verify=true
 ```
+
+`RuntimeRealDatabasesTests` is opt-in via `-Dtabula.runtime.real-databases.verify=true`: it requires
+explicit `RUNTIME_TEST_*` credentials for pre-existing dedicated localhost databases named
+`tabula_runtime_test*`; read the test before running. It never uses the project's `.env`.
 
 ## Bruno collection (hand-maintained)
 

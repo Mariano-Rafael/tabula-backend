@@ -1,0 +1,340 @@
+package com.tabula.tabula_backend.runtime.service;
+
+import com.tabula.tabula_backend.flow.dto.FlowDtos.FlowType;
+import com.tabula.tabula_backend.flow.service.EditorVersionService;
+import com.tabula.tabula_backend.flow.service.FlowJsonCodec;
+import com.tabula.tabula_backend.identity.model.AccountPrincipal;
+import com.tabula.tabula_backend.portfolio.service.PortfolioService;
+import com.tabula.tabula_backend.runtime.LocalRuntime;
+import com.tabula.tabula_backend.runtime.LocalRuntime.Result;
+import com.tabula.tabula_backend.runtime.repository.RuntimeDocumentStore;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Instant;
+import java.util.*;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
+
+@Service
+public class RuntimeSessionService {
+    private final JdbcTemplate sql;
+    private final TransactionTemplate tx;
+    private final PortfolioService portfolios;
+    private final SavedCanvasPreparationService preparation;
+    private final EditorVersionService versions;
+    private final RuntimeDocumentStore documents;
+    private final FlowJsonCodec codec;
+    private final ObjectMapper json;
+
+    public RuntimeSessionService(JdbcTemplate sql, PlatformTransactionManager manager, PortfolioService portfolios,
+                                 SavedCanvasPreparationService preparation, EditorVersionService versions,
+                                 RuntimeDocumentStore documents, FlowJsonCodec codec, ObjectMapper json) {
+        this.sql = sql; this.tx = new TransactionTemplate(manager);
+        // MySQL's default REPEATABLE READ may establish a stale snapshot before the
+        // portfolio lock is acquired, hiding a concurrently committed idempotency key.
+        this.tx.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+        this.tx.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.portfolios = portfolios;
+        this.preparation = preparation; this.versions = versions; this.documents = documents; this.codec = codec; this.json = json;
+    }
+
+    public enum SessionStatus { OPEN, CLOSED }
+    public record View(String id, String projectId, String flowId, String versionId, long versionRevision,
+                       long revision, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs,
+                       List<String> visited, List<LocalRuntime.Diagnostic> diagnostics, SessionStatus sessionStatus) {
+        public View(String id, String projectId, String flowId, String versionId, long versionRevision,
+                    long revision, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs,
+                    List<String> visited, List<LocalRuntime.Diagnostic> diagnostics) {
+            this(id, projectId, flowId, versionId, versionRevision, revision, state, outputs, visited, diagnostics, SessionStatus.OPEN);
+        }
+    }
+    public record HistoryItem(long revision, String text, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs,
+                              List<String> visited, List<LocalRuntime.Diagnostic> diagnostics, SessionStatus sessionStatus) {}
+    public record Detail(View current, List<HistoryItem> history, boolean historyTruncated) {}
+    public record Summary(String id, String projectId, String flowId, String versionId, long versionRevision,
+                          long revision, LocalRuntime.Mode state, SessionStatus sessionStatus, String openedAt, String closedAt) {}
+    public record Page<T>(List<T> items, int page, int size, long totalElements, long totalPages) {}
+    private record Event(String snapshotHash, long revision, String text, Result result) {}
+    private record Session(String id, String project, String portfolio, String flow, String version, long versionRevision,
+                           String checksum, String owner, String openedAt, String closedAt, String openHash, String snapshotId, String snapshotHash, long revision, Long closedRevision) {}
+    private record Ref(long revision, String requestHash, String documentId, String documentHash) {}
+
+    public View open(AccountPrincipal actor, String project, String flow, String version, long revision, String canvas, String requestKey) {
+        requireActor(actor);
+        portfolios.requireProjectOperation(actor, project, false);
+        String key = key(requestKey);
+        String checksum = codec.validate(canvas, FlowType.LOCAL);
+        String requestHash = hash(json.writeValueAsString(List.of(flow, version, revision, checksum)));
+        var prior = findOpen(project, actor.id(), key);
+        if (prior.isPresent()) return openReplay(prior.get(), requestHash);
+        var prepared = preparation.prepare(actor, project, flow, version, revision, canvas);
+        String id = UUID.randomUUID().toString(), snapshotId = UUID.randomUUID().toString(), eventId = UUID.randomUUID().toString();
+        String snapshot = prepared.rawCanvas();
+        String event = json.writeValueAsString(new Event(hash(snapshot), 1, null, prepared.initial()));
+        checkEventSize(event);
+        documents.insert(snapshotId, prepared.portfolioId(), id, snapshot);
+        documents.insert(eventId, prepared.portfolioId(), id, event);
+        verifyCandidate(snapshotId, prepared.portfolioId(), id, snapshot);
+        verifyCandidate(eventId, prepared.portfolioId(), id, event);
+        try {
+            return tx.execute(status -> {
+                portfolios.requireProjectOperation(actor, project, false);
+                var published = findOpenLocked(project, actor.id(), key);
+                if (published.isPresent()) return openReplay(published.get(), requestHash);
+                versions.lockRuntimeVersion(project, flow, version, revision, prepared.checksum());
+                sql.update("INSERT INTO runtime_sessions(id,project_id,portfolio_id,flow_id,version_id,version_revision,version_checksum,created_by,open_key_hash,open_request_hash,snapshot_id,snapshot_hash,revision) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)",
+                        id, project, prepared.portfolioId(), flow, version, revision, prepared.checksum(), actor.id(), key, requestHash, snapshotId, hash(snapshot));
+                sql.update("INSERT INTO runtime_session_events(session_id,revision,key_hash,request_hash,document_id,document_hash) VALUES (?,1,?,?,?,?)",
+                        id, hash("open:" + key), requestHash, eventId, hash(event));
+                return view(session(id, false), 1, prepared.initial());
+            });
+        } catch (DuplicateKeyException ex) {
+            return findOpen(project, actor.id(), key).map(s -> openReplay(s, requestHash)).orElseThrow(() -> ex);
+        }
+    }
+
+    public View turn(AccountPrincipal actor, String id, String etag, String requestKey, String text) {
+        requireActor(actor);
+        // Separate turn keys from the internal opening-event namespace.
+        String key = hash("turn:" + key(requestKey));
+        long expected = revision(etag);
+        if (text == null || text.isBlank() || text.length() > 10000) throw error(HttpStatus.BAD_REQUEST, "RUNTIME_INVALID_TEXT");
+        String requestHash = hash(json.writeValueAsString(List.of(expected, text)));
+        Session preliminary = session(id, false);
+        authorize(actor, preliminary);
+        return tx.execute(status -> {
+            portfolios.requireProjectOperation(actor, preliminary.project(), false);
+            Session s = session(id, true);
+            if (!preliminary.project().equals(s.project()) || !actor.id().equals(s.owner())) {
+                throw error(HttpStatus.NOT_FOUND, "RUNTIME_SESSION_NOT_FOUND");
+            }
+            var existing = eventByKey(s.id(), key);
+            if (existing.isPresent()) {
+                var ref = existing.get();
+                if (!requestHash.equals(ref.requestHash())) throw error(HttpStatus.CONFLICT, "IDEMPOTENCY_CONFLICT");
+                snapshot(s);
+                return view(s, ref.revision(), event(s, ref).result());
+            }
+            if (s.revision() != expected) throw error(HttpStatus.PRECONDITION_FAILED, "RUNTIME_REVISION_MISMATCH");
+            if (s.closedRevision() != null) throw error(HttpStatus.CONFLICT, "RUNTIME_SESSION_CLOSED");
+            var previous = event(s, eventAt(s.id(), s.revision()));
+            if (previous.result().state().mode() != LocalRuntime.Mode.WAITING) throw error(HttpStatus.CONFLICT, "RUNTIME_NOT_WAITING");
+            String raw = snapshot(s);
+            @SuppressWarnings("unchecked") var canvas = (Map<String, Object>) json.readerFor(Map.class)
+                    .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS, DeserializationFeature.USE_BIG_INTEGER_FOR_INTS).readValue(raw);
+            var compilation = LocalRuntime.compile(canvas);
+            if (!compilation.valid()) throw error(HttpStatus.CONFLICT, "RUNTIME_INTEGRITY_ERROR");
+            var result = LocalRuntime.resume(compilation.graph(), previous.result().state(), new LocalRuntime.Input(text, null, Set.of()));
+            long next = s.revision() + 1;
+            String data = json.writeValueAsString(new Event(s.snapshotHash(), next, text, result));
+            checkEventSize(data);
+            String docId = UUID.randomUUID().toString();
+            documents.insert(docId, s.portfolio(), s.id(), data);
+            verifyCandidate(docId, s.portfolio(), s.id(), data);
+            sql.update("INSERT INTO runtime_session_events(session_id,revision,key_hash,request_hash,document_id,document_hash) VALUES (?,?,?,?,?,?)",
+                    id, next, key, requestHash, docId, hash(data));
+            sql.update("UPDATE runtime_sessions SET revision=? WHERE id=?", next, id);
+            return view(s, next, result);
+        });
+    }
+
+    public View close(AccountPrincipal actor, String id, String etag, String requestKey) {
+        requireActor(actor);
+        // Turn and close share the client key namespace, while opening is independent.
+        String key = hash("turn:" + key(requestKey));
+        long expected = revision(etag);
+        String requestHash = hash("close:" + expected);
+        Session preliminary = session(id, false);
+        authorize(actor, preliminary);
+        return tx.execute(status -> {
+            portfolios.requireProjectOperation(actor, preliminary.project(), false);
+            Session s = session(id, true);
+            if (!preliminary.project().equals(s.project()) || !actor.id().equals(s.owner()))
+                throw error(HttpStatus.NOT_FOUND, "RUNTIME_SESSION_NOT_FOUND");
+            var existing = eventByKey(id, key);
+            if (existing.isPresent()) {
+                Ref ref = existing.get();
+                if (!requestHash.equals(ref.requestHash())) throw error(HttpStatus.CONFLICT, "IDEMPOTENCY_CONFLICT");
+                snapshot(s);
+                return view(s, ref.revision(), event(s, ref).result());
+            }
+            if (s.revision() != expected) throw error(HttpStatus.PRECONDITION_FAILED, "RUNTIME_REVISION_MISMATCH");
+            if (s.closedRevision() != null) throw error(HttpStatus.CONFLICT, "RUNTIME_SESSION_CLOSED");
+            snapshot(s);
+            Ref previousRef = eventAt(id, s.revision());
+            Result previous = event(s, previousRef).result();
+            Result result = new Result(previous.state(), List.of(), List.of(), List.of());
+            long next = s.revision() + 1;
+            // The close event reuses the verified immutable preceding document. Its marker,
+            // revision and idempotency record are published atomically in SQL.
+            sql.update("INSERT INTO runtime_session_events(session_id,revision,key_hash,request_hash,document_id,document_hash) VALUES (?,?,?,?,?,?)",
+                    id, next, key, requestHash, previousRef.documentId(), previousRef.documentHash());
+            Instant closedAt = Instant.now();
+            sql.update("UPDATE runtime_sessions SET revision=?, closed_revision=?, closed_at=? WHERE id=?", next, next, java.sql.Timestamp.from(closedAt), id);
+            return new View(s.id(), s.project(), s.flow(), s.version(), s.versionRevision(), next,
+                    result.state().mode(), result.outputs(), result.visited(), result.diagnostics(), SessionStatus.CLOSED);
+        });
+    }
+
+    public Page<Summary> list(AccountPrincipal actor, String project, int page, int size) {
+        requireActor(actor);
+        long offset = offset(page, size);
+        portfolios.requireProjectOperation(actor, project, false);
+        long total = sql.queryForObject("SELECT COUNT(*) FROM runtime_sessions WHERE project_id=? AND created_by=?", Long.class, project, actor.id());
+        var sessions = sql.query("SELECT * FROM runtime_sessions WHERE project_id=? AND created_by=? ORDER BY id LIMIT ? OFFSET ?",
+                (rs, n) -> row(rs), project, actor.id(), size, offset);
+        var items = new ArrayList<Summary>();
+        for (Session s : sessions) {
+            snapshot(s);
+            var result = event(s, eventAt(s.id(), s.revision())).result();
+            items.add(new Summary(s.id(), s.project(), s.flow(), s.version(), s.versionRevision(), s.revision(), result.state().mode(), sessionStatus(s, s.revision()), s.openedAt(), s.closedAt()));
+        }
+        return new Page<>(items, page, size, total, pages(total, size));
+    }
+
+    public Page<HistoryItem> events(AccountPrincipal actor, String id, int page, int size) {
+        requireActor(actor);
+        long offset = offset(page, size);
+        Session s = session(id, false);
+        authorize(actor, s);
+        snapshot(s);
+        var refs = sql.query("SELECT * FROM runtime_session_events WHERE session_id=? AND revision<=? ORDER BY revision ASC LIMIT ? OFFSET ?",
+                (rs, n) -> ref(rs), id, s.revision(), size, offset);
+        var items = new ArrayList<HistoryItem>();
+        for (Ref ref : refs) items.add(historyItem(s, ref));
+        long total = sql.queryForObject("SELECT COUNT(*) FROM runtime_session_events WHERE session_id=? AND revision<=?", Long.class, id, s.revision());
+        if (total != s.revision()) throw error(HttpStatus.SERVICE_UNAVAILABLE, "RUNTIME_DOCUMENT_MISSING");
+        return new Page<>(items, page, size, total, pages(total, size));
+    }
+
+    private static long offset(int page, int size) {
+        if (page < 0 || page > 1_000_000 || size < 1 || size > 100) throw error(HttpStatus.BAD_REQUEST, "RUNTIME_INVALID_PAGE");
+        return (long) page * size;
+    }
+    private static long pages(long total, int size) { return total / size + (total % size == 0 ? 0 : 1); }
+
+    public Detail get(AccountPrincipal actor, String id) {
+        requireActor(actor);
+        Session s = session(id, false);
+        authorize(actor, s);
+        snapshot(s);
+        var refs = sql.query("SELECT * FROM runtime_session_events WHERE session_id=? AND revision<=? ORDER BY revision DESC LIMIT 11",
+                (rs, n) -> ref(rs), id, s.revision());
+        if (refs.isEmpty() || refs.getFirst().revision() != s.revision()) throw error(HttpStatus.SERVICE_UNAVAILABLE, "RUNTIME_DOCUMENT_MISSING");
+        boolean truncated = refs.size() > 10;
+        var items = new ArrayList<HistoryItem>();
+        for (var r : refs.subList(0, Math.min(10, refs.size()))) {
+            items.add(historyItem(s, r));
+        }
+        Collections.reverse(items);
+        var current = items.getLast();
+        return new Detail(new View(s.id(), s.project(), s.flow(), s.version(), s.versionRevision(), current.revision(), current.state(), current.outputs(), current.visited(), current.diagnostics(), current.sessionStatus()), items, truncated);
+    }
+
+    private View openReplay(Session s, String requestHash) {
+        if (!s.openHash().equals(requestHash)) throw error(HttpStatus.CONFLICT, "IDEMPOTENCY_CONFLICT");
+        snapshot(s);
+        return view(s, 1, event(s, eventAt(s.id(), 1)).result());
+    }
+    private View view(Session s, long revision, Result result) {
+        return new View(s.id(), s.project(), s.flow(), s.version(), s.versionRevision(), revision, result.state().mode(), result.outputs(), result.visited(), result.diagnostics(), sessionStatus(s, revision));
+    }
+    private HistoryItem historyItem(Session s, Ref ref) {
+        Event e = event(s, ref);
+        var result = e.result();
+        return new HistoryItem(ref.revision(), e.text(), result.state().mode(), result.outputs(), result.visited(), result.diagnostics(), sessionStatus(s, ref.revision()));
+    }
+    private static SessionStatus sessionStatus(Session s, long revision) {
+        return s.closedRevision() != null && revision >= s.closedRevision() ? SessionStatus.CLOSED : SessionStatus.OPEN;
+    }
+    private Event event(Session s, Ref ref) {
+        String data = document(s, ref.documentId(), ref.documentHash());
+        try {
+            Event event = json.readerFor(Event.class).with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS, DeserializationFeature.USE_BIG_INTEGER_FOR_INTS).readValue(data);
+            boolean closing = s.closedRevision() != null && s.closedRevision() == ref.revision();
+            long documentRevision = closing ? ref.revision() - 1 : ref.revision();
+            if (event == null || event.result() == null || event.revision() != documentRevision || !s.snapshotHash().equals(event.snapshotHash())) {
+                throw error(HttpStatus.CONFLICT, "RUNTIME_INTEGRITY_ERROR");
+            }
+            if (closing) {
+                Result result = new Result(event.result().state(), List.of(), List.of(), List.of());
+                return new Event(event.snapshotHash(), ref.revision(), null, result);
+            }
+            return event;
+        } catch (RuntimeException ex) { throw error(HttpStatus.CONFLICT, "RUNTIME_INTEGRITY_ERROR"); }
+    }
+    private String snapshot(Session s) {
+        String raw = document(s, s.snapshotId(), s.snapshotHash());
+        if (!codec.validate(raw, FlowType.LOCAL).equals(s.checksum())) throw error(HttpStatus.CONFLICT, "RUNTIME_INTEGRITY_ERROR");
+        return raw;
+    }
+    private void verifyCandidate(String id, String portfolio, String session, String expected) {
+        String stored = documents.find(id, portfolio, session).orElseThrow(() -> error(HttpStatus.SERVICE_UNAVAILABLE, "RUNTIME_DOCUMENT_MISSING"));
+        if (!hash(expected).equals(hash(stored))) throw error(HttpStatus.CONFLICT, "RUNTIME_INTEGRITY_ERROR");
+    }
+    private String document(Session s, String id, String digest) {
+        String raw = documents.find(id, s.portfolio(), s.id()).orElseThrow(() -> error(HttpStatus.SERVICE_UNAVAILABLE, "RUNTIME_DOCUMENT_MISSING"));
+        if (!hash(raw).equals(digest)) throw error(HttpStatus.CONFLICT, "RUNTIME_INTEGRITY_ERROR");
+        return raw;
+    }
+    private void authorize(AccountPrincipal actor, Session s) {
+        portfolios.requireProjectOperation(actor, s.project(), false);
+        if (!actor.id().equals(s.owner())) throw error(HttpStatus.NOT_FOUND, "RUNTIME_SESSION_NOT_FOUND");
+    }
+    private Session session(String id, boolean lock) {
+        return sql.query("SELECT * FROM runtime_sessions WHERE id=?" + (lock ? " FOR UPDATE" : ""), (rs, n) -> row(rs), id)
+                .stream().findFirst().orElseThrow(() -> error(HttpStatus.NOT_FOUND, "RUNTIME_SESSION_NOT_FOUND"));
+    }
+    private Optional<Session> findOpen(String project, String owner, String key) {
+        return sql.query("SELECT * FROM runtime_sessions WHERE project_id=? AND created_by=? AND open_key_hash=?", (rs, n) -> row(rs), project, owner, key).stream().findFirst();
+    }
+    private Optional<Session> findOpenLocked(String project, String owner, String key) {
+        return sql.query("SELECT * FROM runtime_sessions WHERE project_id=? AND created_by=? AND open_key_hash=? FOR UPDATE", (rs, n) -> row(rs), project, owner, key).stream().findFirst();
+    }
+    private static Session row(java.sql.ResultSet r) throws java.sql.SQLException {
+        long closed = r.getLong("closed_revision");
+        Long closedRevision = r.wasNull() ? null : closed;
+        var openedAt = r.getTimestamp("opened_at").toInstant().toString();
+        var closedTimestamp = r.getTimestamp("closed_at");
+        var closedAt = closedTimestamp == null ? null : closedTimestamp.toInstant().toString();
+        return new Session(r.getString("id"), r.getString("project_id"), r.getString("portfolio_id"), r.getString("flow_id"), r.getString("version_id"), r.getLong("version_revision"), r.getString("version_checksum"), r.getString("created_by"), openedAt, closedAt, r.getString("open_request_hash"), r.getString("snapshot_id"), r.getString("snapshot_hash"), r.getLong("revision"), closedRevision);
+    }
+    private Optional<Ref> eventByKey(String session, String key) {
+        return sql.query("SELECT * FROM runtime_session_events WHERE session_id=? AND key_hash=? FOR UPDATE", (rs, n) -> ref(rs), session, key).stream().findFirst();
+    }
+    private Ref eventAt(String session, long revision) {
+        return sql.query("SELECT * FROM runtime_session_events WHERE session_id=? AND revision=?", (rs, n) -> ref(rs), session, revision).stream().findFirst()
+                .orElseThrow(() -> error(HttpStatus.SERVICE_UNAVAILABLE, "RUNTIME_DOCUMENT_MISSING"));
+    }
+    private static Ref ref(java.sql.ResultSet r) throws java.sql.SQLException {
+        return new Ref(r.getLong("revision"), r.getString("request_hash"), r.getString("document_id"), r.getString("document_hash"));
+    }
+    private static void checkEventSize(String data) {
+        if (data.getBytes(StandardCharsets.UTF_8).length > 1024 * 1024) throw error(HttpStatus.PAYLOAD_TOO_LARGE, "RUNTIME_STATE_TOO_LARGE");
+    }
+    private static void requireActor(AccountPrincipal actor) {
+        if (actor == null) throw error(HttpStatus.UNAUTHORIZED, "AUTHENTICATION_REQUIRED");
+    }
+    private static String key(String value) {
+        if (value == null || value.isBlank() || value.length() > 100 || value.codePoints().anyMatch(Character::isISOControl)) throw error(HttpStatus.BAD_REQUEST, "INVALID_IDEMPOTENCY_KEY");
+        return hash(value);
+    }
+    private static long revision(String etag) {
+        if (etag == null) throw error(HttpStatus.PRECONDITION_REQUIRED, "RUNTIME_REVISION_REQUIRED");
+        if (!etag.matches("\"[1-9][0-9]{0,17}\"")) throw error(HttpStatus.BAD_REQUEST, "RUNTIME_INVALID_ETAG");
+        return Long.parseLong(etag.substring(1, etag.length() - 1));
+    }
+    private static String hash(String value) {
+        try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); }
+        catch (java.security.NoSuchAlgorithmException ex) { throw new IllegalStateException(ex); }
+    }
+    private static RuntimePreparationException error(HttpStatus status, String code) {
+        return new RuntimePreparationException(status, code, "Não foi possível concluir a operação do runtime.", List.of());
+    }
+}
