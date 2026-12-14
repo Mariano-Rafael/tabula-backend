@@ -108,6 +108,10 @@ public class RuntimeSessionService {
     public record Summary(String id, String projectId, String flowId, String versionId, long versionRevision,
                           long revision, LocalRuntime.Mode state, SessionStatus sessionStatus, String openedAt, String closedAt) {}
     public record Page<T>(List<T> items, int page, int size, long totalElements, long totalPages) {}
+    public record IntentStat(String intent, long count, Double avgConfidence) {}
+    public record EntityStat(String entity, long count) {}
+    public record Analytics(long totalSessions, long totalTurns, long recognizedTurns, long fallbackTurns,
+                            Double fallbackRate, Double avgConfidence, List<IntentStat> topIntents, List<EntityStat> topEntities) {}
     private record Event(String snapshotHash, long revision, String text, Result result, Recognition recognition) {
         Event(String snapshotHash, long revision, String text, Result result) {
             this(snapshotHash, revision, text, result, null);
@@ -189,7 +193,11 @@ public class RuntimeSessionService {
             var compilation = LocalRuntime.compile(canvas);
             if (!compilation.valid()) throw error(HttpStatus.CONFLICT, "RUNTIME_INTEGRITY_ERROR");
             Recognition effective = recognition != null ? recognition : Recognition.empty(nluClassifier.providerName(), 0);
-            var input = new LocalRuntime.Input(text, effective.intent(), effective.entities());
+            var entityValues = new LinkedHashMap<String, String>();
+            for (var matched : effective.matchedEntities()) {
+                entityValues.putIfAbsent(matched.entity(), matched.value());
+            }
+            var input = new LocalRuntime.Input(text, effective.intent(), effective.entities(), entityValues);
             var result = LocalRuntime.resume(compilation.graph(), previous.result().state(), input);
             long next = s.revision() + 1;
             String data = json.writeValueAsString(new Event(s.snapshotHash(), next, text, result, effective));
@@ -268,6 +276,92 @@ public class RuntimeSessionService {
             items.add(new Summary(s.id(), s.project(), s.flow(), s.version(), s.versionRevision(), s.revision(), result.state().mode(), sessionStatus(s, s.revision()), s.openedAt(), s.closedAt()));
         }
         return new Page<>(items, page, size, total, pages(total, size));
+    }
+
+    public Analytics analytics(AccountPrincipal actor, String project, String flowId, Instant from, Instant to) {
+        requireActor(actor);
+        portfolios.requireProjectOperation(actor, project, false);
+        var query = new StringBuilder("SELECT * FROM runtime_sessions WHERE project_id=? AND created_by=?");
+        var params = new ArrayList<Object>();
+        params.add(project);
+        params.add(actor.id());
+        if (flowId != null && !flowId.isBlank()) {
+            query.append(" AND flow_id=?");
+            params.add(flowId);
+        }
+        if (from != null) {
+            query.append(" AND opened_at>=?");
+            params.add(java.sql.Timestamp.from(from));
+        }
+        if (to != null) {
+            query.append(" AND opened_at<=?");
+            params.add(java.sql.Timestamp.from(to));
+        }
+        query.append(" ORDER BY opened_at DESC LIMIT 500");
+        var sessions = sql.query(query.toString(), (rs, n) -> row(rs), params.toArray());
+
+        long totalTurns = 0;
+        long recognizedTurns = 0;
+        long fallbackTurns = 0;
+        double confidenceSum = 0.0;
+        long confidenceCount = 0;
+        var intentCounts = new HashMap<String, Long>();
+        var intentConfSums = new HashMap<String, Double>();
+        var intentConfCounts = new HashMap<String, Long>();
+        var entityCounts = new HashMap<String, Long>();
+
+        for (Session s : sessions) {
+            var refs = sql.query("SELECT * FROM runtime_session_events WHERE session_id=? AND revision>1 AND revision<=? ORDER BY revision ASC",
+                    (rs, n) -> ref(rs), s.id(), s.revision());
+            for (Ref ref : refs) {
+                if (s.closedRevision() != null && s.closedRevision() == ref.revision()) continue;
+                Event e = event(s, ref);
+                if (e.text() == null) continue;
+                totalTurns++;
+                Recognition rec = e.recognition();
+                if (rec == null) {
+                    fallbackTurns++;
+                    continue;
+                }
+                if (rec.intent() != null && !rec.intent().isBlank()) {
+                    recognizedTurns++;
+                    intentCounts.merge(rec.intent(), 1L, Long::sum);
+                    if (rec.confidence() != null && Double.isFinite(rec.confidence())) {
+                        confidenceSum += rec.confidence();
+                        confidenceCount++;
+                        intentConfSums.merge(rec.intent(), rec.confidence(), Double::sum);
+                        intentConfCounts.merge(rec.intent(), 1L, Long::sum);
+                    }
+                } else {
+                    fallbackTurns++;
+                }
+                for (String entity : rec.entities()) {
+                    entityCounts.merge(entity, 1L, Long::sum);
+                }
+            }
+        }
+
+        Double fallbackRate = totalTurns > 0 ? round4((double) fallbackTurns / totalTurns) : null;
+        Double avgConfidence = confidenceCount > 0 ? round4(confidenceSum / confidenceCount) : null;
+        var topIntents = intentCounts.entrySet().stream()
+                .sorted(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry::getKey))
+                .limit(8)
+                .map(entry -> {
+                    long cCount = intentConfCounts.getOrDefault(entry.getKey(), 0L);
+                    Double avg = cCount > 0 ? round4(intentConfSums.getOrDefault(entry.getKey(), 0.0) / cCount) : null;
+                    return new IntentStat(entry.getKey(), entry.getValue(), avg);
+                })
+                .toList();
+        var topEntities = entityCounts.entrySet().stream()
+                .sorted(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry::getKey))
+                .limit(8)
+                .map(entry -> new EntityStat(entry.getKey(), entry.getValue()))
+                .toList();
+        return new Analytics(sessions.size(), totalTurns, recognizedTurns, fallbackTurns, fallbackRate, avgConfidence, topIntents, topEntities);
+    }
+
+    private static double round4(double value) {
+        return Math.round(value * 10000.0) / 10000.0;
     }
 
     public Page<HistoryItem> events(AccountPrincipal actor, String id, int page, int size) {

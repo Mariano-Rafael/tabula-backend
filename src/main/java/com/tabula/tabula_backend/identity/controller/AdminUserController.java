@@ -6,8 +6,10 @@ import com.tabula.tabula_backend.identity.service.AccountService;
 import jakarta.validation.Valid;
 
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
@@ -21,6 +23,11 @@ public class AdminUserController {
         this.accounts = accounts;
     }
 
+    @GetMapping
+    public List<View> list(@AuthenticationPrincipal AccountPrincipal actor) {
+        return accounts.listByAdmin(actor);
+    }
+
     @PostMapping
     public ResponseEntity<View> create(@AuthenticationPrincipal AccountPrincipal actor, @Valid @RequestBody Create input) {
         View result = accounts.create(actor, input);
@@ -31,6 +38,19 @@ public class AdminUserController {
     public View update(@AuthenticationPrincipal AccountPrincipal actor, @PathVariable UUID id,
                        @Valid @RequestBody AdminUpdate input) {
         return accounts.updateByAdmin(actor, id.toString(), input);
+    }
+
+    @PostMapping("/{id}/reset-password")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void resetPassword(@AuthenticationPrincipal AccountPrincipal actor, @PathVariable UUID id,
+                              @Valid @RequestBody AdminResetPassword input) {
+        accounts.resetPasswordByAdmin(actor, id.toString(), input);
+    }
+
+    @PostMapping("/{id}/revoke-sessions")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void revokeSessions(@AuthenticationPrincipal AccountPrincipal actor, @PathVariable UUID id) {
+        accounts.revokeSessionsByAdmin(actor, id.toString());
     }
 
     @GetMapping("/{id}")

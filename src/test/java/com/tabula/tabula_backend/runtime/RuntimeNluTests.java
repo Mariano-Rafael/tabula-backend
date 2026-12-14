@@ -46,7 +46,7 @@ class RuntimeNluTests {
         "nodes": [
           {"id": "start", "type": "question", "position": {"x": 0, "y": 0}, "data": {"isStart": true, "conditionType": "boolean", "conditionValue": "true", "text": "Como posso ajudar?"}},
           {"id": "boleto", "type": "question", "position": {"x": 0, "y": 100}, "data": {"conditionType": "intent", "conditionValue": "segunda_via", "text": "Gerando sua segunda via."}},
-          {"id": "cidade_node", "type": "question", "position": {"x": 0, "y": 200}, "data": {"conditionType": "entity", "conditionValue": "cidade", "text": "Atendimento regional localizado."}},
+          {"id": "cidade_node", "type": "question", "position": {"x": 0, "y": 200}, "data": {"conditionType": "entity", "conditionValue": "cidade", "text": "Atendimento regional em $cidade (@cidade)."}},
           {"id": "fallback_node", "type": "question", "position": {"x": 0, "y": 300}, "data": {"text": "Não entendi. Pode reformular?"}}
         ],
         "edges": [
@@ -152,6 +152,7 @@ class RuntimeNluTests {
         var s2 = lexicalService.open(actor, "project", "flow", "version", 1, ROUTING_CANVAS, "open-2");
         var t2 = lexicalService.turn(actor, s2.id(), "\"1\"", "turn-2", "Estou em SP");
         assertThat(t2.outputs()).extracting(LocalRuntime.Output::nodeId).containsExactly("cidade_node");
+        assertThat(t2.outputs()).extracting(LocalRuntime.Output::text).containsExactly("Atendimento regional em São Paulo (São Paulo).");
         assertThat(t2.recognition().entities()).containsExactly("cidade");
 
         // 3. Unrelated message -> fallback_node
@@ -159,6 +160,15 @@ class RuntimeNluTests {
         var t3 = lexicalService.turn(actor, s3.id(), "\"1\"", "turn-3", "Qual a previsão do tempo?");
         assertThat(t3.outputs()).extracting(LocalRuntime.Output::nodeId).containsExactly("fallback_node");
         assertThat(t3.recognition().intent()).isNull();
+
+        // Analytics aggregates all turns across the 3 sessions
+        var stats = lexicalService.analytics(actor, "project", "flow", null, null);
+        assertThat(stats.totalSessions()).isEqualTo(3);
+        assertThat(stats.totalTurns()).isEqualTo(3);
+        assertThat(stats.recognizedTurns()).isEqualTo(1);
+        assertThat(stats.fallbackTurns()).isEqualTo(2);
+        assertThat(stats.topIntents()).extracting(RuntimeSessionService.IntentStat::intent).containsExactly("segunda_via");
+        assertThat(stats.topEntities()).extracting(RuntimeSessionService.EntityStat::entity).containsExactly("cidade");
 
         // 4. NLU engine failure -> 503 RUNTIME_NLU_UNAVAILABLE, revision stays 1 (no silent fallback)
         NluClassifier failingClassifier = new NluClassifier() {

@@ -143,8 +143,8 @@ class LocalRuntimeTests {
         invalid(canvas(List.of(invalidCondition), List.of()), "INVALID_BOOLEAN_CONDITION");
         var generative = start("x", "question"); data(generative).put("generative", true);
         invalid(canvas(List.of(generative), List.of()), "UNSUPPORTED_GENERATIVE");
-        var open = start("x", "question"); data(open).put("isOpen", true);
-        invalid(canvas(List.of(open), List.of()), "UNSUPPORTED_OPEN_NODE");
+        var open = start("x", "question"); data(open).put("isOpen", "sim");
+        invalid(canvas(List.of(open), List.of()), "INVALID_OPEN_NODE");
         invalid(canvas(List.of(node("x", "unknown", 0, 0, "boolean", "true")), List.of()), "UNSUPPORTED_NODE_TYPE");
     }
 
@@ -346,5 +346,50 @@ class LocalRuntimeTests {
         doc.put("variables", Map.of("$cliente", "José"));
         var started = LocalRuntime.start(LocalRuntime.compile(doc).graph(), Map.of());
         assertThat(started.outputs()).extracting(Output::text).containsExactly("Olá José");
+    }
+
+    @Test void supportsOpenNodesAccessibleFromAnyPointInTheFlow() {
+        var root = start("root", "question");
+        data(root).put("text", "Início");
+        var step = node("step", "question", 0, 100, "intent", "boleto");
+        data(step).put("text", "Informe seu CPF.");
+        var localFb = node("localFb", "question", 0, 200, null, null);
+        data(localFb).put("text", "Fallback local do passo.");
+        var openCancel = node("openCancel", "question", 300, 0, "intent", "cancelamento");
+        data(openCancel).put("isOpen", true);
+        data(openCancel).put("text", "Cancelamento iniciado.");
+        var openGlobalCatchAll = node("openAny", "question", 300, 200, null, null);
+        data(openGlobalCatchAll).put("isOpen", true);
+        data(openGlobalCatchAll).put("text", "Atendimento geral.");
+
+        var g = graph(
+                List.of(root, step, localFb, openCancel, openGlobalCatchAll),
+                List.of(edge("e1", "root", "step", false), edge("e2", "step", "localFb", true))
+        );
+
+        // 1. From root, open node with #cancelamento is reachable without any edge
+        var s0 = LocalRuntime.start(g, Map.of());
+        var jumpedFromRoot = LocalRuntime.resume(g, s0.state(), new Input("quero cancelar", "cancelamento", Set.of()));
+        assertThat(jumpedFromRoot.state().currentNodeId()).isEqualTo("openCancel");
+        assertThat(jumpedFromRoot.outputs()).extracting(Output::text).containsExactly("Cancelamento iniciado.");
+
+        // 2. Inside "step" (which has a local fallback), conditional open node wins over local fallback
+        var atStep = LocalRuntime.resume(g, s0.state(), new Input("boleto", "boleto", Set.of()));
+        assertThat(atStep.state().currentNodeId()).isEqualTo("step");
+        var jumpedFromStep = LocalRuntime.resume(g, atStep.state(), new Input("cancelar", "cancelamento", Set.of()));
+        assertThat(jumpedFromStep.state().currentNodeId()).isEqualTo("openCancel");
+
+        // 3. Inside "step", unrecognized text still hits local fallback before unconditional open node
+        var hitLocalFb = LocalRuntime.resume(g, atStep.state(), new Input("nada a ver", null, Set.of()));
+        assertThat(hitLocalFb.state().currentNodeId()).isEqualTo("localFb");
+
+        // 4. Inside leaf node "localFb" (no children), conditional open node is still reachable
+        var jumpedFromLeaf = LocalRuntime.resume(g, hitLocalFb.state(), new Input("cancelar", "cancelamento", Set.of()));
+        assertThat(jumpedFromLeaf.state().currentNodeId()).isEqualTo("openCancel");
+
+        // 5. Inside leaf node "localFb", unrecognized text falls into unconditional open node
+        var hitGlobalCatchAll = LocalRuntime.resume(g, hitLocalFb.state(), new Input("olá", null, Set.of()));
+        assertThat(hitGlobalCatchAll.state().currentNodeId()).isEqualTo("openAny");
+        assertThat(hitGlobalCatchAll.outputs()).extracting(Output::text).containsExactly("Atendimento geral.");
     }
 }

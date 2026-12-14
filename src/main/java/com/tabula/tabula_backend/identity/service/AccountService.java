@@ -1,11 +1,17 @@
 package com.tabula.tabula_backend.identity.service;
 
+import com.tabula.tabula_backend.identity.config.AuthProperties;
 import com.tabula.tabula_backend.identity.dto.AccountDtos.*;
 import com.tabula.tabula_backend.identity.model.*;
 import com.tabula.tabula_backend.identity.repository.*;
 
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -15,22 +21,42 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @Transactional
 public class AccountService {
+    private static final int MAX_CODE_ATTEMPTS = 5;
+    private static final SecureRandom RANDOM = new SecureRandom();
+
     private final UserRepository users;
     private final IdentityGuardRepository guard;
+    private final AuthVerificationCodeRepository verificationCodes;
     private final PasswordEncoder passwords;
     private final LoginAttemptLimiter attempts;
+    private final GoogleTokenVerifier googleVerifier;
+    private final AuthEmailService emailService;
+    private final AuthProperties authProperties;
     private final String dummyHash;
 
     public AccountService(UserRepository users, IdentityGuardRepository guard,
-                          PasswordEncoder passwords, LoginAttemptLimiter attempts) {
+                          AuthVerificationCodeRepository verificationCodes,
+                          PasswordEncoder passwords, LoginAttemptLimiter attempts,
+                          GoogleTokenVerifier googleVerifier, AuthEmailService emailService,
+                          AuthProperties authProperties) {
         this.users = users;
         this.guard = guard;
+        this.verificationCodes = verificationCodes;
         this.passwords = passwords;
         this.attempts = attempts;
+        this.googleVerifier = googleVerifier;
+        this.emailService = emailService;
+        this.authProperties = authProperties;
         this.dummyHash = passwords.encode("unavailable-account-dummy-password");
     }
 
-    @Transactional(readOnly = true)
+    public AuthConfigView authConfig() {
+        return new AuthConfigView(
+                authProperties.isGoogleEnabled(),
+                authProperties.isGoogleEnabled() ? authProperties.getGoogleClientId() : "",
+                authProperties.isAllowSelfRegistration());
+    }
+
     public AccountUser authenticate(Login input) {
         String email = normalizeEmail(input.email());
         attempts.check(email);
@@ -43,12 +69,147 @@ public class AccountService {
             throw error(HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Email ou senha inválidos.");
         }
         attempts.success(email);
+        user.markLogin(Instant.now());
         return user;
+    }
+
+    public AccountUser authenticateWithGoogle(String credential) {
+        if (!authProperties.isGoogleEnabled()) {
+            throw error(HttpStatus.SERVICE_UNAVAILABLE, "GOOGLE_AUTH_DISABLED",
+                    "Login com Google não está habilitado neste servidor.");
+        }
+        GoogleTokenVerifier.GoogleClaims claims = googleVerifier.verify(credential, authProperties.getGoogleClientId());
+        String email = normalizeEmail(claims.email());
+        Instant now = Instant.now();
+
+        guard.lockAccountChanges();
+        AccountUser user = users.findByGoogleSub(claims.sub()).orElse(null);
+        if (user == null) {
+            user = users.findByEmail(email).orElse(null);
+            if (user != null) {
+                if (!user.isActive()) {
+                    throw error(HttpStatus.FORBIDDEN, "ACCOUNT_INACTIVE", "Esta conta está desativada.");
+                }
+                user.linkGoogle(claims.sub());
+            } else {
+                if (!authProperties.isAllowSelfRegistration()) {
+                    throw error(HttpStatus.FORBIDDEN, "REGISTRATION_DISABLED",
+                            "O cadastro aberto está desabilitado. Peça ao administrador para liberar sua conta.");
+                }
+                String safeName = sanitizeGoogleName(claims.name(), email);
+                String randomHash = passwords.encode((UUID.randomUUID().toString() + UUID.randomUUID()).substring(0, 60));
+                user = users.saveAndFlush(AccountUser.fromGoogle(safeName, email, claims.sub(), randomHash));
+            }
+        } else if (!user.isActive()) {
+            throw error(HttpStatus.FORBIDDEN, "ACCOUNT_INACTIVE", "Esta conta está desativada.");
+        }
+
+        user.markLogin(now);
+        return user;
+    }
+
+    public void requestRegistrationCode(RegisterRequest input) {
+        if (!authProperties.isAllowSelfRegistration()) {
+            throw error(HttpStatus.FORBIDDEN, "REGISTRATION_DISABLED",
+                    "O cadastro aberto está desabilitado. Solicite acesso ao administrador.");
+        }
+        String name = cleanName(input.name());
+        String email = normalizeEmail(input.email());
+        attempts.checkLimit("otp-req:" + email, 5);
+        validatePassword(input.password());
+        if (users.findByEmail(email).isPresent()) {
+            throw emailConflict();
+        }
+        String code = generateCode();
+        Instant now = Instant.now();
+        int ttl = authProperties.getCodeTtlMinutes();
+        verificationCodes.deleteByEmailAndPurposeAndConsumedAtIsNull(email, AuthVerificationCode.PURPOSE_REGISTER);
+        verificationCodes.save(new AuthVerificationCode(
+                email,
+                AuthVerificationCode.PURPOSE_REGISTER,
+                passwords.encode(code),
+                name,
+                passwords.encode(input.password()),
+                now.plus(Duration.ofMinutes(ttl)),
+                now));
+        emailService.sendRegistrationCode(email, name, code, ttl);
+    }
+
+    public AccountUser verifyRegistration(RegisterVerify input) {
+        if (!authProperties.isAllowSelfRegistration()) {
+            throw error(HttpStatus.FORBIDDEN, "REGISTRATION_DISABLED",
+                    "O cadastro aberto está desabilitado.");
+        }
+        String email = normalizeEmail(input.email());
+        attempts.checkLimit("otp-verify:" + email, 10);
+        Instant now = Instant.now();
+        AuthVerificationCode record = verificationCodes
+                .findFirstByEmailAndPurposeAndConsumedAtIsNullOrderByCreatedAtDesc(email, AuthVerificationCode.PURPOSE_REGISTER)
+                .orElseThrow(() -> invalidCode());
+        verifyCodeRecord(record, input.code(), now);
+
+        guard.lockAccountChanges();
+        if (users.findByEmail(email).isPresent()) {
+            throw emailConflict();
+        }
+        record.consume(now);
+        attempts.clear("otp-verify:" + email);
+        AccountUser user = new AccountUser(record.getPendingName(), email, record.getPendingPasswordHash(), false);
+        user.markLogin(now);
+        return users.saveAndFlush(user);
+    }
+
+    public void requestPasswordResetCode(PasswordResetRequest input) {
+        String email = normalizeEmail(input.email());
+        attempts.checkLimit("otp-req:" + email, 5);
+        AccountUser user = users.findByEmail(email).orElse(null);
+        if (user == null || !user.isActive()) {
+            // Do not leak whether an email exists.
+            return;
+        }
+        String code = generateCode();
+        Instant now = Instant.now();
+        int ttl = authProperties.getCodeTtlMinutes();
+        verificationCodes.deleteByEmailAndPurposeAndConsumedAtIsNull(email, AuthVerificationCode.PURPOSE_RESET_PASSWORD);
+        verificationCodes.save(new AuthVerificationCode(
+                email,
+                AuthVerificationCode.PURPOSE_RESET_PASSWORD,
+                passwords.encode(code),
+                null,
+                null,
+                now.plus(Duration.ofMinutes(ttl)),
+                now));
+        emailService.sendPasswordResetCode(email, user.getName(), code, ttl);
+    }
+
+    public void confirmPasswordReset(PasswordResetConfirm input) {
+        String email = normalizeEmail(input.email());
+        attempts.checkLimit("otp-verify:" + email, 10);
+        validatePassword(input.newPassword());
+        Instant now = Instant.now();
+        AuthVerificationCode record = verificationCodes
+                .findFirstByEmailAndPurposeAndConsumedAtIsNullOrderByCreatedAtDesc(email, AuthVerificationCode.PURPOSE_RESET_PASSWORD)
+                .orElseThrow(() -> invalidCode());
+        verifyCodeRecord(record, input.code(), now);
+
+        guard.lockAccountChanges();
+        AccountUser user = users.findByEmail(email)
+                .filter(AccountUser::isActive)
+                .orElseThrow(() -> invalidCode());
+        record.consume(now);
+        attempts.clear("otp-verify:" + email);
+        user.changePassword(passwords.encode(input.newPassword()));
     }
 
     @Transactional(readOnly = true)
     public View me(AccountPrincipal actor) {
         return View.from(current(actor));
+    }
+
+    @Transactional(readOnly = true)
+    public List<View> listByAdmin(AccountPrincipal actor) {
+        requireAdmin(actor);
+        return users.findAllByOrderByCreatedAtDesc().stream().map(View::from).toList();
     }
 
     public View create(AccountPrincipal actor, Create input) {
@@ -96,6 +257,21 @@ public class AccountService {
         return View.from(user);
     }
 
+    public void resetPasswordByAdmin(AccountPrincipal actor, String id, AdminResetPassword input) {
+        guard.lockAccountChanges();
+        requireAdmin(actor);
+        validatePassword(input.newPassword());
+        AccountUser user = users.findById(id).orElseThrow(() -> error(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "Conta não encontrada."));
+        user.changePassword(passwords.encode(input.newPassword()));
+    }
+
+    public void revokeSessionsByAdmin(AccountPrincipal actor, String id) {
+        guard.lockAccountChanges();
+        requireAdmin(actor);
+        AccountUser user = users.findById(id).orElseThrow(() -> error(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "Conta não encontrada."));
+        user.revokeSessions();
+    }
+
     public void bootstrap(String name, String email, String password) {
         guard.lockAccountChanges();
         // Never promote or overwrite an existing account using startup configuration.
@@ -107,6 +283,26 @@ public class AccountService {
             throw new IllegalStateException("Configure nome e email válidos para o administrador inicial.");
         }
         insert(new Create(name, email, password, true));
+    }
+
+    private void verifyCodeRecord(AuthVerificationCode record, String candidateCode, Instant now) {
+        if (record.isConsumed() || record.isExpired(now) || record.getAttempts() >= MAX_CODE_ATTEMPTS) {
+            throw invalidCode();
+        }
+        if (!passwords.matches(candidateCode, record.getCodeHash())) {
+            record.incrementAttempts();
+            verificationCodes.saveAndFlush(record);
+            throw invalidCode();
+        }
+    }
+
+    private static String generateCode() {
+        return String.format("%06d", RANDOM.nextInt(1_000_000));
+    }
+
+    private static String sanitizeGoogleName(String name, String email) {
+        String raw = (name == null || name.isBlank()) ? email.substring(0, email.indexOf('@')) : name.strip();
+        return raw.length() > 120 ? raw.substring(0, 120) : raw;
     }
 
     private View insert(Create input) {
@@ -160,6 +356,10 @@ public class AccountService {
                 || password.getBytes(StandardCharsets.UTF_8).length > 72) {
             throw error(HttpStatus.BAD_REQUEST, "INVALID_PASSWORD", "A senha deve ter pelo menos 8 caracteres e no máximo 72 bytes UTF-8.");
         }
+    }
+
+    private static IdentityException invalidCode() {
+        return error(HttpStatus.BAD_REQUEST, "INVALID_VERIFICATION_CODE", "Código inválido ou expirado.");
     }
 
     private static IdentityException emailConflict() {

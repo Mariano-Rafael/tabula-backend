@@ -16,8 +16,8 @@ public class RuntimeNluConfig {
             @Value("${app.runtime.nlu.onnx.tokenizer-file:tokenizer.json}") String tokenizerFile,
             @Value("${app.runtime.nlu.onnx.query-prefix:}") String queryPrefix,
             @Value("${app.runtime.nlu.onnx.example-prefix:}") String examplePrefix,
-            @Value("${app.runtime.nlu.onnx.threshold:0.40}") double onnxThreshold,
-            @Value("${app.runtime.nlu.onnx.min-margin:0.03}") double onnxMinMargin,
+            @Value("${app.runtime.nlu.onnx.threshold:0.80}") double onnxThreshold,
+            @Value("${app.runtime.nlu.onnx.min-margin:0.05}") double onnxMinMargin,
             @Value("${app.runtime.nlu.lexical.threshold:0.35}") double lexicalThreshold,
             @Value("${app.runtime.nlu.lexical.min-margin:0.05}") double lexicalMinMargin
     ) {

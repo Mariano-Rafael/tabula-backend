@@ -18,6 +18,7 @@ public final class LocalRuntime {
     private static final String DEFAULT_HANDLE = "__tabula_default_output__";
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_]{1,128}");
     private static final Pattern VAR_TOKEN = Pattern.compile("\\$([A-Za-z_][A-Za-z0-9_]{0,127})");
+    private static final Pattern ENTITY_TOKEN = Pattern.compile("@([A-Za-z_][A-Za-z0-9_]{0,127})");
     private static final Pattern COMPARISON = Pattern.compile(
             "^\\$([A-Za-z0-9_]{1,128})\\s*(==|!=|>=|<=|>|<)\\s*(?:\"([^\"\\\\]*)\"|'([^'\\\\]*)'|\\$([A-Za-z0-9_]{1,128})|(true|false)|(-?\\d+(?:\\.\\d+)?))$");
     private static final Pattern REFERENCE = Pattern.compile("^(!)?\\$([A-Za-z0-9_]{1,128})$");
@@ -34,11 +35,15 @@ public final class LocalRuntime {
             context = immutableJsonMap(context);
         }
     }
-    public record Input(String text, String intent, Set<String> entities) {
+    public record Input(String text, String intent, Set<String> entities, Map<String, String> entityValues) {
+        public Input(String text, String intent, Set<String> entities) {
+            this(text, intent, entities, Map.of());
+        }
         public Input {
             entities = entities == null ? Set.of() : Set.copyOf(entities);
+            entityValues = entityValues == null ? Map.of() : Map.copyOf(entityValues);
         }
-        public static Input empty() { return new Input(null, null, Set.of()); }
+        public static Input empty() { return new Input(null, null, Set.of(), Map.of()); }
     }
     public record Result(State state, List<Output> outputs, List<String> visited, List<Diagnostic> diagnostics, List<Option> options) {
         public Result(State state, List<Output> outputs, List<String> visited, List<Diagnostic> diagnostics) {
@@ -61,10 +66,12 @@ public final class LocalRuntime {
         private final Map<String, Node> nodes;
         private final String start;
         private final Map<String, Object> initialContext;
-        private Graph(Map<String, Node> nodes, String start, Map<String, Object> initialContext) {
+        private final List<String> openNodes;
+        private Graph(Map<String, Node> nodes, String start, Map<String, Object> initialContext, List<String> openNodes) {
             this.nodes = Map.copyOf(nodes);
             this.start = start;
             this.initialContext = immutableJsonMap(initialContext);
+            this.openNodes = List.copyOf(openNodes);
         }
     }
     private enum Behavior { WAIT, ADVANCE }
@@ -79,7 +86,7 @@ public final class LocalRuntime {
     private record Edge(String target, String sourceHandle, boolean fallback) {}
     private record Position(double x, double y) {}
     private record NodeOption(String id, String label, String response) {}
-    private record Node(String id, boolean isOptions, Behavior behavior, String text, Condition condition, Map<String, Object> assignments,
+    private record Node(String id, boolean isOptions, boolean isOpen, Behavior behavior, String text, Condition condition, Map<String, Object> assignments,
                         Position absolute, List<Edge> children, List<NodeOption> options) {
         List<Option> publicOptions() {
             if (!isOptions || options.isEmpty()) return List.of();
@@ -167,6 +174,7 @@ public final class LocalRuntime {
         for (Draft d : drafts.values()) {
             if ("group".equals(d.type())) {
                 if (Boolean.TRUE.equals(d.data().get("isStart"))) throw invalid("INVALID_START_NODE", d.id());
+                if (Boolean.TRUE.equals(d.data().get("isOpen"))) throw invalid("INVALID_OPEN_NODE", d.id());
                 continue;
             }
             if (d.data().containsKey("isStart") && !(d.data().get("isStart") instanceof Boolean)) throw invalid("INVALID_START_NODE", d.id());
@@ -174,7 +182,8 @@ public final class LocalRuntime {
                 if (start != null) throw invalid("MULTIPLE_START_NODES", d.id());
                 start = d.id();
             }
-            if (d.data().containsKey("isOpen") && !Boolean.FALSE.equals(d.data().get("isOpen"))) throw invalid("UNSUPPORTED_OPEN_NODE", d.id());
+            if (d.data().containsKey("isOpen") && !(d.data().get("isOpen") instanceof Boolean)) throw invalid("INVALID_OPEN_NODE", d.id());
+            boolean isOpen = Boolean.TRUE.equals(d.data().get("isOpen"));
             if (d.data().containsKey("generative") && !Boolean.FALSE.equals(d.data().get("generative"))) throw invalid("UNSUPPORTED_GENERATIVE", d.id());
             if (d.data().containsKey("original") || d.data().containsKey("condition") || d.data().containsKey("conditions")) throw invalid("UNSUPPORTED_NODE_SEMANTICS", d.id());
             List<NodeOption> parsedOptions = parseOutputs(d);
@@ -186,17 +195,28 @@ public final class LocalRuntime {
                     .thenComparingDouble(e -> positions.get(e.target()).y())
                     .thenComparingDouble(e -> positions.get(e.target()).x())
                     .thenComparing(Edge::target));
-            boolean unconditionalTarget = (fallbackTargets.contains(d.id()) || optionTargets.contains(d.id()))
+            boolean fallbackOnly = fallbackTargets.contains(d.id())
+                    && !normalTargets.contains(d.id())
+                    && !optionTargets.contains(d.id())
+                    && !Boolean.TRUE.equals(d.data().get("isStart"));
+            boolean optionOnly = optionTargets.contains(d.id())
                     && !normalTargets.contains(d.id())
                     && !Boolean.TRUE.equals(d.data().get("isStart"));
             Object rawConditionValue = d.data().get("conditionValue");
             boolean noCondition = rawConditionValue == null || (rawConditionValue instanceof String s && s.isBlank());
-            Condition condition = unconditionalTarget && noCondition ? null : condition(d);
+            Condition condition = fallbackOnly || ((optionOnly || isOpen) && noCondition) ? null : condition(d);
             Behavior behavior = behavior(d);
-            nodes.put(d.id(), new Node(d.id(), "options".equals(d.type()), behavior, text, condition, assignments(d), positions.get(d.id()), List.copyOf(children), parsedOptions));
+            nodes.put(d.id(), new Node(d.id(), "options".equals(d.type()), isOpen, behavior, text, condition, assignments(d), positions.get(d.id()), List.copyOf(children), parsedOptions));
         }
         if (start == null) throw invalid("START_NODE_REQUIRED", null);
-        return new Graph(nodes, start, initial);
+        var openNodes = nodes.values().stream()
+                .filter(Node::isOpen)
+                .sorted(Comparator.comparingDouble((Node n) -> n.absolute().y())
+                        .thenComparingDouble(n -> n.absolute().x())
+                        .thenComparing(Node::id))
+                .map(Node::id)
+                .toList();
+        return new Graph(nodes, start, initial, openNodes);
     }
 
     private static Position absolute(Draft draft, Map<String, Draft> drafts, Map<String, Position> cache) {
@@ -410,6 +430,7 @@ public final class LocalRuntime {
         }
         var baseContext = new LinkedHashMap<>(state.context());
         if (input.text() != null) baseContext.put("input", input.text());
+        if (!input.entityValues().isEmpty()) baseContext.putAll(input.entityValues());
         var workingState = new State(state.currentNodeId(), state.mode(), baseContext);
         Node current = graph.nodes.get(workingState.currentNodeId());
         if (current.isOptions()) {
@@ -417,7 +438,7 @@ public final class LocalRuntime {
             if (chosen != null) {
                 var prefixOutputs = new ArrayList<Output>();
                 if (!chosen.response().isEmpty()) {
-                    prefixOutputs.add(new Output(current.id(), interpolate(chosen.response(), workingState.context())));
+                    prefixOutputs.add(new Output(current.id(), interpolate(chosen.response(), workingState.context(), input.entityValues())));
                 }
                 String next = chooseForOption(current, chosen.id(), graph, input, workingState.context());
                 if (next == null) {
@@ -425,15 +446,15 @@ public final class LocalRuntime {
                 }
                 return run(graph, workingState, next, input, prefixOutputs);
             }
+            String next = chooseWithOpenNodes(current, graph, input, workingState.context(), true);
+            if (next != null) return run(graph, workingState, next, input, List.of());
             if (current.children().isEmpty()) return new Result(new State(current.id(), Mode.FINISHED, workingState.context()), List.of(), List.of(), List.of());
-            String next = chooseWhenNoOptionMatched(current, graph, input, workingState.context());
-            if (next == null) return failure(workingState, "NO_MATCHING_TRANSITION", current.id(), List.of(), List.of());
-            return run(graph, workingState, next, input, List.of());
+            return failure(workingState, "NO_MATCHING_TRANSITION", current.id(), List.of(), List.of());
         }
+        String next = chooseWithOpenNodes(current, graph, input, workingState.context(), false);
+        if (next != null) return run(graph, workingState, next, input, List.of());
         if (current.children().isEmpty()) return new Result(new State(current.id(), Mode.FINISHED, workingState.context()), List.of(), List.of(), List.of());
-        String next = choose(current, graph, input, workingState.context());
-        if (next == null) return failure(workingState, "NO_MATCHING_TRANSITION", current.id(), List.of(), List.of());
-        return run(graph, workingState, next, input, List.of());
+        return failure(workingState, "NO_MATCHING_TRANSITION", current.id(), List.of(), List.of());
     }
 
     private static Result run(Graph graph, State original, String first, Input input) {
@@ -449,9 +470,9 @@ public final class LocalRuntime {
             Node node = graph.nodes.get(id);
             visited.add(id);
             for (var entry : node.assignments().entrySet()) {
-                context.put(entry.getKey(), resolveAssignment(entry.getValue(), context));
+                context.put(entry.getKey(), resolveAssignment(entry.getValue(), context, input.entityValues()));
             }
-            if (!node.text().isEmpty()) outputs.add(new Output(id, interpolate(node.text(), context)));
+            if (!node.text().isEmpty()) outputs.add(new Output(id, interpolate(node.text(), context, input.entityValues())));
             if (node.behavior() == Behavior.WAIT) return new Result(new State(id, Mode.WAITING, context), outputs, visited, List.of(), node.publicOptions());
             if (node.children().isEmpty()) return new Result(new State(id, Mode.FINISHED, context), outputs, visited, List.of(), List.of());
             String next = choose(node, graph, input, context);
@@ -461,7 +482,7 @@ public final class LocalRuntime {
         return failure(new State(id, Mode.DIAGNOSTIC, context), "STEP_LIMIT_EXCEEDED", id, outputs, visited);
     }
 
-    private static Object resolveAssignment(Object value, Map<String, Object> context) {
+    private static Object resolveAssignment(Object value, Map<String, Object> context, Map<String, String> entityValues) {
         if (!(value instanceof String text)) return value;
         String trimmed = text.strip();
         var singleRef = REFERENCE.matcher(trimmed);
@@ -469,24 +490,51 @@ public final class LocalRuntime {
             String refName = singleRef.group(2);
             if (context.containsKey(refName)) return context.get(refName);
         }
-        return interpolate(text, context);
+        var entityRef = ENTITY_TOKEN.matcher(trimmed);
+        if (entityRef.matches()) {
+            String key = entityRef.group(1);
+            if (entityValues.containsKey(key)) return entityValues.get(key);
+            if (context.containsKey(key)) return context.get(key);
+        }
+        return interpolate(text, context, entityValues);
     }
 
-    private static String interpolate(String text, Map<String, Object> context) {
-        if (text == null || text.indexOf('$') < 0 || context.isEmpty()) return text;
-        Matcher matcher = VAR_TOKEN.matcher(text);
-        var sb = new StringBuilder();
-        while (matcher.find()) {
-            String key = matcher.group(1);
-            if (context.containsKey(key)) {
-                Object val = context.get(key);
-                matcher.appendReplacement(sb, Matcher.quoteReplacement(val == null ? "" : String.valueOf(val)));
-            } else {
-                matcher.appendReplacement(sb, Matcher.quoteReplacement(matcher.group(0)));
+    private static String interpolate(String text, Map<String, Object> context, Map<String, String> entityValues) {
+        if (text == null || (text.indexOf('$') < 0 && text.indexOf('@') < 0)) return text;
+        String result = text;
+        if (result.indexOf('$') >= 0 && !context.isEmpty()) {
+            Matcher matcher = VAR_TOKEN.matcher(result);
+            var sb = new StringBuilder();
+            while (matcher.find()) {
+                String key = matcher.group(1);
+                if (context.containsKey(key)) {
+                    Object val = context.get(key);
+                    matcher.appendReplacement(sb, Matcher.quoteReplacement(val == null ? "" : String.valueOf(val)));
+                } else {
+                    matcher.appendReplacement(sb, Matcher.quoteReplacement(matcher.group(0)));
+                }
             }
+            matcher.appendTail(sb);
+            result = sb.toString();
         }
-        matcher.appendTail(sb);
-        return sb.toString();
+        if (result.indexOf('@') >= 0 && (!entityValues.isEmpty() || !context.isEmpty())) {
+            Matcher matcher = ENTITY_TOKEN.matcher(result);
+            var sb = new StringBuilder();
+            while (matcher.find()) {
+                String key = matcher.group(1);
+                if (entityValues.containsKey(key)) {
+                    matcher.appendReplacement(sb, Matcher.quoteReplacement(entityValues.get(key)));
+                } else if (context.containsKey(key)) {
+                    Object val = context.get(key);
+                    matcher.appendReplacement(sb, Matcher.quoteReplacement(val == null ? "" : String.valueOf(val)));
+                } else {
+                    matcher.appendReplacement(sb, Matcher.quoteReplacement(matcher.group(0)));
+                }
+            }
+            matcher.appendTail(sb);
+            result = sb.toString();
+        }
+        return result;
     }
 
     private static NodeOption matchOption(List<NodeOption> options, String rawText) {
@@ -526,9 +574,12 @@ public final class LocalRuntime {
         return directTarget;
     }
 
-    private static String chooseWhenNoOptionMatched(Node parent, Graph graph, Input input, Map<String, Object> context) {
-        var optionIds = new HashSet<String>();
-        for (NodeOption opt : parent.options()) optionIds.add(opt.id());
+    private static String chooseWithOpenNodes(Node parent, Graph graph, Input input, Map<String, Object> context, boolean skipOptionBooleanEdges) {
+        // 1. Direct non-fallback children of the current node.
+        var optionIds = skipOptionBooleanEdges ? new HashSet<String>() : Set.<String>of();
+        if (skipOptionBooleanEdges) {
+            for (NodeOption opt : parent.options()) optionIds.add(opt.id());
+        }
         String fallback = null;
         for (Edge edge : parent.children()) {
             if (edge.fallback()) {
@@ -537,11 +588,26 @@ public final class LocalRuntime {
             }
             Condition cond = graph.nodes.get(edge.target()).condition();
             if (cond == null) continue;
-            boolean boundToOption = edge.sourceHandle() != null && optionIds.contains(edge.sourceHandle());
-            if (boundToOption && cond.kind() == ConditionKind.BOOLEAN) continue;
+            if (skipOptionBooleanEdges && edge.sourceHandle() != null && optionIds.contains(edge.sourceHandle()) && cond.kind() == ConditionKind.BOOLEAN) {
+                continue;
+            }
             if (matches(cond, input, context)) return edge.target();
         }
-        return fallback;
+        // 2. Conditional open nodes (accessible from anywhere in the flow, before local fallback).
+        String unconditionalOpen = null;
+        for (String openId : graph.openNodes) {
+            if (openId.equals(parent.id())) continue;
+            Node openNode = graph.nodes.get(openId);
+            if (openNode.condition() == null) {
+                if (unconditionalOpen == null) unconditionalOpen = openId;
+            } else if (matches(openNode.condition(), input, context)) {
+                return openId;
+            }
+        }
+        // 3. Local fallback edge of the current node.
+        if (fallback != null) return fallback;
+        // 4. Unconditional open node (global catch-all) if no local fallback exists.
+        return unconditionalOpen;
     }
 
     private static String choose(Node parent, Graph graph, Input input, Map<String, Object> context) {

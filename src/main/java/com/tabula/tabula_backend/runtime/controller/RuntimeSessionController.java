@@ -7,6 +7,8 @@ import com.tabula.tabula_backend.runtime.service.RuntimePreparationException;
 import com.tabula.tabula_backend.runtime.service.RuntimeSessionService;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -59,6 +61,24 @@ public class RuntimeSessionController {
             @AuthenticationPrincipal AccountPrincipal actor, @PathVariable UUID projectId,
             @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.list(actor, projectId.toString(), page, size));
+    }
+
+    @GetMapping("/projects/{projectId}/runtime-analytics")
+    public ResponseEntity<RuntimeSessionService.Analytics> analytics(
+            @AuthenticationPrincipal AccountPrincipal actor, @PathVariable UUID projectId,
+            @RequestParam(required = false) UUID flowId,
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to) {
+        Instant fromInstant = parseInstant(from);
+        Instant toInstant = parseInstant(to);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(service.analytics(actor, projectId.toString(), flowId == null ? null : flowId.toString(), fromInstant, toInstant));
+    }
+
+    private static Instant parseInstant(String value) {
+        if (value == null || value.isBlank()) return null;
+        try { return Instant.parse(value.strip()); }
+        catch (DateTimeParseException ex) { throw error(HttpStatus.BAD_REQUEST); }
     }
 
     @GetMapping("/runtime-sessions/{id}/events")

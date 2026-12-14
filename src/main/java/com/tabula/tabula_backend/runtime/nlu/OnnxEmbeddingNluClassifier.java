@@ -39,8 +39,12 @@ public class OnnxEmbeddingNluClassifier implements NluClassifier, AutoCloseable 
     private volatile Engine engine;
     private final ConcurrentHashMap<String, CachedIndex> cache = new ConcurrentHashMap<>();
 
+    private static final double MAX_EXAMPLE_WEIGHT = 0.55;
+    private static final double CENTROID_WEIGHT = 0.45;
+    private static final double ENTITY_ONLY_INTENT_THRESHOLD = 0.80;
+
     private record Engine(OrtEnvironment env, OrtSession session, HuggingFaceTokenizer tokenizer, boolean needsTokenTypeIds) {}
-    private record IntentVectors(String intent, List<float[]> vectors, List<String> normalizedExamples) {}
+    private record IntentVectors(String intent, List<float[]> vectors, float[] centroid, List<String> normalizedExamples) {}
     private record CachedIndex(long revision, String fingerprint, List<IntentVectors> intents) {}
 
     public OnnxEmbeddingNluClassifier(
@@ -87,18 +91,35 @@ public class OnnxEmbeddingNluClassifier implements NluClassifier, AutoCloseable 
         var candidates = new ArrayList<Candidate>(index.intents().size());
         for (IntentVectors entry : index.intents()) {
             double best = 0.0;
+            boolean exact = false;
             for (int i = 0; i < entry.vectors().size(); i++) {
                 if (entry.normalizedExamples().get(i).equals(normalizedInput)) {
                     best = 1.0;
+                    exact = true;
                     break;
                 }
                 double sim = dot(queryVector, entry.vectors().get(i));
                 if (sim > best) best = sim;
             }
-            candidates.add(new Candidate(entry.intent(), LexicalNluClassifier.round4(best)));
+            double score;
+            if (exact) {
+                score = 1.0;
+            } else if (entry.vectors().size() == 1) {
+                score = best;
+            } else {
+                double centroidSim = Math.max(0.0, dot(queryVector, entry.centroid()));
+                score = MAX_EXAMPLE_WEIGHT * Math.max(0.0, best) + CENTROID_WEIGHT * centroidSim;
+            }
+            candidates.add(new Candidate(entry.intent(), LexicalNluClassifier.round4(score)));
         }
 
-        return LexicalNluClassifier.selectWinner(candidates, entityNames, matchedEntities, providerName(), libraryRevision, threshold, minMargin);
+        // If the entire utterance is just a matched entity value/synonym (e.g., answering a city name),
+        // require a much stricter intent threshold so it doesn't hijack entity-driven transitions.
+        boolean entityOnlyUtterance = matchedEntities.stream()
+                .anyMatch(m -> EntityMatcher.normalize(m.matchedText()).equals(normalizedInput));
+        double effectiveThreshold = entityOnlyUtterance ? Math.max(threshold, ENTITY_ONLY_INTENT_THRESHOLD) : threshold;
+
+        return LexicalNluClassifier.selectWinner(candidates, entityNames, matchedEntities, providerName(), libraryRevision, effectiveThreshold, minMargin);
     }
 
     private CachedIndex indexFor(Engine active, String projectId, Library library, long revision) {
@@ -121,7 +142,7 @@ public class OnnxEmbeddingNluClassifier implements NluClassifier, AutoCloseable 
                 norms.add(norm);
             }
             if (!vectors.isEmpty()) {
-                built.add(new IntentVectors(intent.name(), List.copyOf(vectors), List.copyOf(norms)));
+                built.add(new IntentVectors(intent.name(), List.copyOf(vectors), centroidOf(vectors), List.copyOf(norms)));
             }
         }
         CachedIndex next = new CachedIndex(revision, fp, List.copyOf(built));
@@ -210,6 +231,15 @@ public class OnnxEmbeddingNluClassifier implements NluClassifier, AutoCloseable 
             return Arrays.copyOf(pooled[0], pooled[0].length);
         }
         throw new NluUnavailableException("Formato de saída do modelo ONNX não suportado.");
+    }
+
+    private static float[] centroidOf(List<float[]> vectors) {
+        int dims = vectors.getFirst().length;
+        float[] sum = new float[dims];
+        for (float[] vec : vectors) {
+            for (int d = 0; d < dims; d++) sum[d] += vec[d];
+        }
+        return normalizeL2(sum);
     }
 
     private static float[] normalizeL2(float[] vector) {
