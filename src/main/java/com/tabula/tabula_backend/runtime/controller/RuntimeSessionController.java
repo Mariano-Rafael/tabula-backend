@@ -2,6 +2,7 @@ package com.tabula.tabula_backend.runtime.controller;
 
 import com.tabula.tabula_backend.identity.model.AccountPrincipal;
 import com.tabula.tabula_backend.runtime.LocalRuntime;
+import com.tabula.tabula_backend.runtime.nlu.NluClassifier;
 import com.tabula.tabula_backend.runtime.service.RuntimePreparationException;
 import com.tabula.tabula_backend.runtime.service.RuntimeSessionService;
 import java.math.BigInteger;
@@ -25,7 +26,7 @@ public class RuntimeSessionController {
     public record Detail(String id, String projectId, String flowId, String versionId, long versionRevision,
                          long revision, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs, List<String> visited,
                          List<LocalRuntime.Diagnostic> diagnostics, List<RuntimeSessionService.HistoryItem> history, boolean historyTruncated,
-                         RuntimeSessionService.SessionStatus sessionStatus) {}
+                         RuntimeSessionService.SessionStatus sessionStatus, NluClassifier.Recognition recognition, List<LocalRuntime.Option> options) {}
 
     @PostMapping(value = "/projects/{projectId}/runtime-sessions", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<RuntimeSessionService.View> open(@AuthenticationPrincipal AccountPrincipal actor, @PathVariable UUID projectId,
@@ -50,7 +51,7 @@ public class RuntimeSessionController {
         var result = service.get(actor, id.toString()); var v = result.current();
         return ResponseEntity.ok().eTag(tag(v.revision())).cacheControl(CacheControl.noStore())
                 .body(new Detail(v.id(), v.projectId(), v.flowId(), v.versionId(), v.versionRevision(), v.revision(),
-                        v.state(), v.outputs(), v.visited(), v.diagnostics(), result.history(), result.historyTruncated(), v.sessionStatus()));
+                        v.state(), v.outputs(), v.visited(), v.diagnostics(), result.history(), result.historyTruncated(), v.sessionStatus(), v.recognition(), v.options()));
     }
 
     @GetMapping("/projects/{projectId}/runtime-sessions")

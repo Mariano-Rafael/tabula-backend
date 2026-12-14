@@ -5,6 +5,7 @@ import com.tabula.tabula_backend.flow.dto.FlowDtos.FlowType;
 import com.tabula.tabula_backend.flow.model.Flow;
 import com.tabula.tabula_backend.flow.repository.DiagramDocumentStore;
 import com.tabula.tabula_backend.flow.repository.FlowRepository;
+import com.tabula.tabula_backend.flow.repository.ProjectNluStore;
 import com.tabula.tabula_backend.flow.service.FlowJsonCodec;
 import com.tabula.tabula_backend.flow.service.EditorVersionService;
 import com.tabula.tabula_backend.identity.model.AccountPrincipal;
@@ -52,6 +53,7 @@ class RuntimePublicationTests {
     @Autowired org.springframework.transaction.PlatformTransactionManager manager;
     @MockitoBean DiagramDocumentStore diagram;
     @MockitoBean RuntimeDocumentStore documents;
+    @MockitoBean ProjectNluStore nluStore;
     AccountUser user, outsider;
     AccountPrincipal actor;
     String portfolio, project, flow, version, document;

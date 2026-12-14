@@ -39,7 +39,9 @@ class RuntimeSessionServiceTests {
     @BeforeEach void setup() {
         var ds = new JdbcDataSource(); ds.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V10__runtime_sessions.sql"),
-                new ClassPathResource("db/migration/V11__runtime_session_close_and_listing.sql")).execute(ds);
+                new ClassPathResource("db/migration/V11__runtime_session_close_and_listing.sql"),
+                new ClassPathResource("db/migration/V12__runtime_session_opened_at.sql"),
+                new ClassPathResource("db/migration/V13__runtime_session_closed_at.sql")).execute(ds);
         sql = new JdbcTemplate(ds);
         var json = new ObjectMapper(); codec = new FlowJsonCodec(json);
         portfolios = mock(PortfolioService.class); versions = mock(EditorVersionService.class);

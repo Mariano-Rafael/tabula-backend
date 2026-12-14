@@ -1,17 +1,24 @@
 package com.tabula.tabula_backend.runtime.service;
 
 import com.tabula.tabula_backend.flow.dto.FlowDtos.FlowType;
+import com.tabula.tabula_backend.flow.dto.ProjectNluDtos;
 import com.tabula.tabula_backend.flow.service.EditorVersionService;
 import com.tabula.tabula_backend.flow.service.FlowJsonCodec;
+import com.tabula.tabula_backend.flow.service.ProjectNluService;
 import com.tabula.tabula_backend.identity.model.AccountPrincipal;
 import com.tabula.tabula_backend.portfolio.service.PortfolioService;
 import com.tabula.tabula_backend.runtime.LocalRuntime;
 import com.tabula.tabula_backend.runtime.LocalRuntime.Result;
+import com.tabula.tabula_backend.runtime.nlu.LexicalNluClassifier;
+import com.tabula.tabula_backend.runtime.nlu.NluClassifier;
+import com.tabula.tabula_backend.runtime.nlu.NluClassifier.Recognition;
+import com.tabula.tabula_backend.runtime.nlu.NluUnavailableException;
 import com.tabula.tabula_backend.runtime.repository.RuntimeDocumentStore;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.*;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -31,10 +38,20 @@ public class RuntimeSessionService {
     private final RuntimeDocumentStore documents;
     private final FlowJsonCodec codec;
     private final ObjectMapper json;
+    private final ProjectNluService nluLibraries;
+    private final NluClassifier nluClassifier;
 
     public RuntimeSessionService(JdbcTemplate sql, PlatformTransactionManager manager, PortfolioService portfolios,
                                  SavedCanvasPreparationService preparation, EditorVersionService versions,
                                  RuntimeDocumentStore documents, FlowJsonCodec codec, ObjectMapper json) {
+        this(sql, manager, portfolios, preparation, versions, documents, codec, json, null, new LexicalNluClassifier(0.35, 0.05));
+    }
+
+    @Autowired
+    public RuntimeSessionService(JdbcTemplate sql, PlatformTransactionManager manager, PortfolioService portfolios,
+                                 SavedCanvasPreparationService preparation, EditorVersionService versions,
+                                 RuntimeDocumentStore documents, FlowJsonCodec codec, ObjectMapper json,
+                                 ProjectNluService nluLibraries, NluClassifier nluClassifier) {
         this.sql = sql; this.tx = new TransactionTemplate(manager);
         // MySQL's default REPEATABLE READ may establish a stale snapshot before the
         // portfolio lock is acquired, hiding a concurrently committed idempotency key.
@@ -42,25 +59,60 @@ public class RuntimeSessionService {
         this.tx.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.portfolios = portfolios;
         this.preparation = preparation; this.versions = versions; this.documents = documents; this.codec = codec; this.json = json;
+        this.nluLibraries = nluLibraries;
+        this.nluClassifier = nluClassifier == null ? new LexicalNluClassifier(0.35, 0.05) : nluClassifier;
     }
 
     public enum SessionStatus { OPEN, CLOSED }
     public record View(String id, String projectId, String flowId, String versionId, long versionRevision,
                        long revision, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs,
-                       List<String> visited, List<LocalRuntime.Diagnostic> diagnostics, SessionStatus sessionStatus) {
+                       List<String> visited, List<LocalRuntime.Diagnostic> diagnostics, SessionStatus sessionStatus,
+                       Recognition recognition, List<LocalRuntime.Option> options) {
+        public View {
+            options = options == null ? List.of() : List.copyOf(options);
+        }
         public View(String id, String projectId, String flowId, String versionId, long versionRevision,
                     long revision, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs,
                     List<String> visited, List<LocalRuntime.Diagnostic> diagnostics) {
-            this(id, projectId, flowId, versionId, versionRevision, revision, state, outputs, visited, diagnostics, SessionStatus.OPEN);
+            this(id, projectId, flowId, versionId, versionRevision, revision, state, outputs, visited, diagnostics, SessionStatus.OPEN, null, List.of());
+        }
+        public View(String id, String projectId, String flowId, String versionId, long versionRevision,
+                    long revision, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs,
+                    List<String> visited, List<LocalRuntime.Diagnostic> diagnostics, SessionStatus sessionStatus) {
+            this(id, projectId, flowId, versionId, versionRevision, revision, state, outputs, visited, diagnostics, sessionStatus, null, List.of());
+        }
+        public View(String id, String projectId, String flowId, String versionId, long versionRevision,
+                    long revision, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs,
+                    List<String> visited, List<LocalRuntime.Diagnostic> diagnostics, SessionStatus sessionStatus,
+                    Recognition recognition) {
+            this(id, projectId, flowId, versionId, versionRevision, revision, state, outputs, visited, diagnostics, sessionStatus, recognition, List.of());
         }
     }
     public record HistoryItem(long revision, String text, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs,
-                              List<String> visited, List<LocalRuntime.Diagnostic> diagnostics, SessionStatus sessionStatus) {}
+                              List<String> visited, List<LocalRuntime.Diagnostic> diagnostics, SessionStatus sessionStatus,
+                              Recognition recognition, List<LocalRuntime.Option> options) {
+        public HistoryItem {
+            options = options == null ? List.of() : List.copyOf(options);
+        }
+        public HistoryItem(long revision, String text, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs,
+                           List<String> visited, List<LocalRuntime.Diagnostic> diagnostics, SessionStatus sessionStatus) {
+            this(revision, text, state, outputs, visited, diagnostics, sessionStatus, null, List.of());
+        }
+        public HistoryItem(long revision, String text, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs,
+                           List<String> visited, List<LocalRuntime.Diagnostic> diagnostics, SessionStatus sessionStatus,
+                           Recognition recognition) {
+            this(revision, text, state, outputs, visited, diagnostics, sessionStatus, recognition, List.of());
+        }
+    }
     public record Detail(View current, List<HistoryItem> history, boolean historyTruncated) {}
     public record Summary(String id, String projectId, String flowId, String versionId, long versionRevision,
                           long revision, LocalRuntime.Mode state, SessionStatus sessionStatus, String openedAt, String closedAt) {}
     public record Page<T>(List<T> items, int page, int size, long totalElements, long totalPages) {}
-    private record Event(String snapshotHash, long revision, String text, Result result) {}
+    private record Event(String snapshotHash, long revision, String text, Result result, Recognition recognition) {
+        Event(String snapshotHash, long revision, String text, Result result) {
+            this(snapshotHash, revision, text, result, null);
+        }
+    }
     private record Session(String id, String project, String portfolio, String flow, String version, long versionRevision,
                            String checksum, String owner, String openedAt, String closedAt, String openHash, String snapshotId, String snapshotHash, long revision, Long closedRevision) {}
     private record Ref(long revision, String requestHash, String documentId, String documentHash) {}
@@ -108,6 +160,11 @@ public class RuntimeSessionService {
         String requestHash = hash(json.writeValueAsString(List.of(expected, text)));
         Session preliminary = session(id, false);
         authorize(actor, preliminary);
+        // Run NLU classification outside the SQL session lock so model inference never holds DB locks.
+        boolean skipNlu = preliminary.closedRevision() != null
+                || preliminary.revision() != expected
+                || eventByKeyUnlocked(id, key).isPresent();
+        Recognition recognition = skipNlu ? null : classifyOutsideLock(actor, preliminary.project(), text);
         return tx.execute(status -> {
             portfolios.requireProjectOperation(actor, preliminary.project(), false);
             Session s = session(id, true);
@@ -119,7 +176,8 @@ public class RuntimeSessionService {
                 var ref = existing.get();
                 if (!requestHash.equals(ref.requestHash())) throw error(HttpStatus.CONFLICT, "IDEMPOTENCY_CONFLICT");
                 snapshot(s);
-                return view(s, ref.revision(), event(s, ref).result());
+                Event replayEvent = event(s, ref);
+                return view(s, ref.revision(), replayEvent.result(), replayEvent.recognition());
             }
             if (s.revision() != expected) throw error(HttpStatus.PRECONDITION_FAILED, "RUNTIME_REVISION_MISMATCH");
             if (s.closedRevision() != null) throw error(HttpStatus.CONFLICT, "RUNTIME_SESSION_CLOSED");
@@ -130,9 +188,11 @@ public class RuntimeSessionService {
                     .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS, DeserializationFeature.USE_BIG_INTEGER_FOR_INTS).readValue(raw);
             var compilation = LocalRuntime.compile(canvas);
             if (!compilation.valid()) throw error(HttpStatus.CONFLICT, "RUNTIME_INTEGRITY_ERROR");
-            var result = LocalRuntime.resume(compilation.graph(), previous.result().state(), new LocalRuntime.Input(text, null, Set.of()));
+            Recognition effective = recognition != null ? recognition : Recognition.empty(nluClassifier.providerName(), 0);
+            var input = new LocalRuntime.Input(text, effective.intent(), effective.entities());
+            var result = LocalRuntime.resume(compilation.graph(), previous.result().state(), input);
             long next = s.revision() + 1;
-            String data = json.writeValueAsString(new Event(s.snapshotHash(), next, text, result));
+            String data = json.writeValueAsString(new Event(s.snapshotHash(), next, text, result, effective));
             checkEventSize(data);
             String docId = UUID.randomUUID().toString();
             documents.insert(docId, s.portfolio(), s.id(), data);
@@ -140,8 +200,20 @@ public class RuntimeSessionService {
             sql.update("INSERT INTO runtime_session_events(session_id,revision,key_hash,request_hash,document_id,document_hash) VALUES (?,?,?,?,?,?)",
                     id, next, key, requestHash, docId, hash(data));
             sql.update("UPDATE runtime_sessions SET revision=? WHERE id=?", next, id);
-            return view(s, next, result);
+            return view(s, next, result, effective);
         });
+    }
+
+    private Recognition classifyOutsideLock(AccountPrincipal actor, String projectId, String text) {
+        ProjectNluDtos.Stored stored = nluLibraries == null
+                ? new ProjectNluDtos.Stored(0, new ProjectNluDtos.Library(List.of(), List.of()))
+                : nluLibraries.read(actor, projectId);
+        try {
+            return nluClassifier.classify(projectId, text, stored.library(), stored.revision());
+        } catch (NluUnavailableException ex) {
+            throw new RuntimePreparationException(HttpStatus.SERVICE_UNAVAILABLE, "RUNTIME_NLU_UNAVAILABLE",
+                    "Classificador NLU indisponível; tente novamente.", List.of());
+        }
     }
 
     public View close(AccountPrincipal actor, String id, String etag, String requestKey) {
@@ -234,21 +306,24 @@ public class RuntimeSessionService {
         }
         Collections.reverse(items);
         var current = items.getLast();
-        return new Detail(new View(s.id(), s.project(), s.flow(), s.version(), s.versionRevision(), current.revision(), current.state(), current.outputs(), current.visited(), current.diagnostics(), current.sessionStatus()), items, truncated);
+        return new Detail(new View(s.id(), s.project(), s.flow(), s.version(), s.versionRevision(), current.revision(), current.state(), current.outputs(), current.visited(), current.diagnostics(), current.sessionStatus(), current.recognition(), current.options()), items, truncated);
     }
 
     private View openReplay(Session s, String requestHash) {
         if (!s.openHash().equals(requestHash)) throw error(HttpStatus.CONFLICT, "IDEMPOTENCY_CONFLICT");
         snapshot(s);
-        return view(s, 1, event(s, eventAt(s.id(), 1)).result());
+        return view(s, 1, event(s, eventAt(s.id(), 1)).result(), null);
     }
     private View view(Session s, long revision, Result result) {
-        return new View(s.id(), s.project(), s.flow(), s.version(), s.versionRevision(), revision, result.state().mode(), result.outputs(), result.visited(), result.diagnostics(), sessionStatus(s, revision));
+        return view(s, revision, result, null);
+    }
+    private View view(Session s, long revision, Result result, Recognition recognition) {
+        return new View(s.id(), s.project(), s.flow(), s.version(), s.versionRevision(), revision, result.state().mode(), result.outputs(), result.visited(), result.diagnostics(), sessionStatus(s, revision), recognition, result.options());
     }
     private HistoryItem historyItem(Session s, Ref ref) {
         Event e = event(s, ref);
         var result = e.result();
-        return new HistoryItem(ref.revision(), e.text(), result.state().mode(), result.outputs(), result.visited(), result.diagnostics(), sessionStatus(s, ref.revision()));
+        return new HistoryItem(ref.revision(), e.text(), result.state().mode(), result.outputs(), result.visited(), result.diagnostics(), sessionStatus(s, ref.revision()), e.recognition(), result.options());
     }
     private static SessionStatus sessionStatus(Session s, long revision) {
         return s.closedRevision() != null && revision >= s.closedRevision() ? SessionStatus.CLOSED : SessionStatus.OPEN;
@@ -264,7 +339,7 @@ public class RuntimeSessionService {
             }
             if (closing) {
                 Result result = new Result(event.result().state(), List.of(), List.of(), List.of());
-                return new Event(event.snapshotHash(), ref.revision(), null, result);
+                return new Event(event.snapshotHash(), ref.revision(), null, result, null);
             }
             return event;
         } catch (RuntimeException ex) { throw error(HttpStatus.CONFLICT, "RUNTIME_INTEGRITY_ERROR"); }
@@ -307,6 +382,9 @@ public class RuntimeSessionService {
     }
     private Optional<Ref> eventByKey(String session, String key) {
         return sql.query("SELECT * FROM runtime_session_events WHERE session_id=? AND key_hash=? FOR UPDATE", (rs, n) -> ref(rs), session, key).stream().findFirst();
+    }
+    private Optional<Ref> eventByKeyUnlocked(String session, String key) {
+        return sql.query("SELECT * FROM runtime_session_events WHERE session_id=? AND key_hash=?", (rs, n) -> ref(rs), session, key).stream().findFirst();
     }
     private Ref eventAt(String session, long revision) {
         return sql.query("SELECT * FROM runtime_session_events WHERE session_id=? AND revision=?", (rs, n) -> ref(rs), session, revision).stream().findFirst()

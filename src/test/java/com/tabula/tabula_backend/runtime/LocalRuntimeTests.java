@@ -71,7 +71,7 @@ class LocalRuntimeTests {
     @Test void advancesWithSameRecognizedInputAndUpdatedContext() {
         var root = start("root", "question");
         var middle = node("middle", "text", 0, 0, "intent", "pagamento");
-        data(middle).put("variables", List.of(Map.of("id", "v", "name", "cliente", "value", "ativo", "scope", "context")));
+        data(middle).put("variables", List.of(Map.of("id", "v", "name", "$cliente", "value", "ativo", "scope", "context")));
         var done = node("done", "question", 0, 0, "validation", "$cliente == \"ativo\"");
         var g = graph(List.of(root, middle, done), List.of(edge("1", "root", "middle", false), edge("2", "middle", "done", false)));
         var result = resume(g, LocalRuntime.start(g, Map.of()).state(), input("pagamento"));
@@ -145,12 +145,12 @@ class LocalRuntimeTests {
         invalid(canvas(List.of(generative), List.of()), "UNSUPPORTED_GENERATIVE");
         var open = start("x", "question"); data(open).put("isOpen", true);
         invalid(canvas(List.of(open), List.of()), "UNSUPPORTED_OPEN_NODE");
-        invalid(canvas(List.of(node("x", "options", 0, 0, "boolean", "true")), List.of()), "UNSUPPORTED_NODE_TYPE");
+        invalid(canvas(List.of(node("x", "unknown", 0, 0, "boolean", "true")), List.of()), "UNSUPPORTED_NODE_TYPE");
     }
 
     @Test void validatesExpressionAndSourceHandle() {
         var root = start("root", "question");
-        var bad = node("bad", "text", 0, 0, "validation", "$a > 5");
+        var bad = node("bad", "text", 0, 0, "validation", "$a =~ \"x\"");
         invalid(canvas(List.of(root, bad), List.of()), "UNSUPPORTED_CONDITION");
         var child = node("child", "text", 0, 0, "boolean", "true");
         var e = Map.of("id", "e", "source", "root", "target", "child", "sourceHandle", "missing");
@@ -163,7 +163,7 @@ class LocalRuntimeTests {
 
     @Test void copiesNestedContextAndCanvasAndDoesNotMutateCaller() {
         var a = start("a", "text");
-        data(a).put("variables", List.of(Map.of("name", "name", "value", "new", "scope", "context")));
+        data(a).put("variables", List.of(Map.of("name", "$name", "value", "new", "scope", "context")));
         var document = canvas(List.of(a), List.of());
         var inner = new ArrayList<>(List.of("old"));
         var context = new LinkedHashMap<String, Object>(); context.put("nested", inner); context.put("name", "old");
@@ -230,8 +230,10 @@ class LocalRuntimeTests {
         data(root).remove("condition");
         var ibm = canvas(List.of(root), List.of()); ibm.put("ibm", Map.of());
         invalid(ibm, "UNSUPPORTED_IBM_CONTENT");
-        data(root).put("variables", List.of(Map.of("name", "local", "value", "x", "scope", "node")));
+        data(root).put("variables", List.of(Map.of("name", "$local", "value", "x", "scope", "invalid")));
         invalid(canvas(List.of(root), List.of()), "UNSUPPORTED_VARIABLE_SCOPE");
+        data(root).put("variables", List.of(Map.of("name", "sem_cifrao", "value", "x", "scope", "context")));
+        invalid(canvas(List.of(root), List.of()), "INVALID_VARIABLE");
     }
 
     @Test void validatesParentsAndUnknownTargetHandles() {
@@ -258,5 +260,91 @@ class LocalRuntimeTests {
         var result = LocalRuntime.start(g, Map.of());
         assertThat(result.diagnostics()).extracting(Diagnostic::code).containsExactly("START_CONDITION_NOT_MET");
         assertThat(resume(g, result.state(), input(null)).diagnostics()).extracting(Diagnostic::code).containsExactly("INVALID_RUNTIME_STATE");
+    }
+
+    @Test void supportsOptionsNodeWithButtonsOutputResponseAndFallback() {
+        var menu = start("menu", "options");
+        data(menu).put("text", "Escolha um atendimento:");
+        data(menu).put("outputs", List.of(
+                Map.of("id", "opt-boleto", "name", "Segunda via", "response", "Certo, vou emitir seu boleto."),
+                Map.of("id", "opt-suporte", "name", "Suporte técnico")
+        ));
+        var boleto = node("boleto", "question", 0, 100, null, null);
+        data(boleto).put("text", "Informe seu CPF.");
+        var suporte = node("suporte", "question", 0, 200, "intent", "");
+        data(suporte).put("text", "Descreva o problema.");
+        var fallback = node("fb", "question", 0, 300, null, null);
+        data(fallback).put("text", "Opção não reconhecida.");
+
+        var e1 = Map.<String, Object>of("id", "e1", "source", "menu", "target", "boleto", "sourceHandle", "opt-boleto");
+        var e2 = Map.<String, Object>of("id", "e2", "source", "menu", "target", "suporte", "sourceHandle", "opt-suporte");
+        var e3 = edge("e3", "menu", "fb", true);
+
+        var g = graph(List.of(menu, boleto, suporte, fallback), List.of(e1, e2, e3));
+
+        var started = LocalRuntime.start(g, Map.of());
+        assertThat(started.state().mode()).isEqualTo(Mode.WAITING);
+        assertThat(started.outputs()).extracting(Output::text).containsExactly("Escolha um atendimento:");
+        assertThat(started.options()).extracting(Option::label).containsExactly("Segunda via", "Suporte técnico");
+
+        var chosenBoleto = LocalRuntime.resume(g, started.state(), new Input("segunda via", null, Set.of()));
+        assertThat(chosenBoleto.state().currentNodeId()).isEqualTo("boleto");
+        assertThat(chosenBoleto.outputs()).extracting(Output::text)
+                .containsExactly("Certo, vou emitir seu boleto.", "Informe seu CPF.");
+        assertThat(chosenBoleto.options()).isEmpty();
+
+        var chosenSuporte = LocalRuntime.resume(g, started.state(), new Input("2", null, Set.of()));
+        assertThat(chosenSuporte.state().currentNodeId()).isEqualTo("suporte");
+        assertThat(chosenSuporte.outputs()).extracting(Output::text).containsExactly("Descreva o problema.");
+
+        var unmatched = LocalRuntime.resume(g, started.state(), new Input("texto aleatório", null, Set.of()));
+        assertThat(unmatched.state().currentNodeId()).isEqualTo("fb");
+        assertThat(unmatched.outputs()).extracting(Output::text).containsExactly("Opção não reconhecida.");
+    }
+
+    @Test void supportsGlobalVariablesWithDollarSyntaxComparisonsAndInterpolation() {
+        var ask = start("ask", "question");
+        data(ask).put("text", "Qual seu nome?");
+        // Legacy scope "node" and "$"-prefixed variable name both write to global context.
+        var capture = node("capture", "text", 0, 100, "boolean", "true");
+        data(capture).put("variables", List.of(
+                Map.of("name", "$nome", "value", "$input", "scope", "node"),
+                Map.of("name", "$idade", "value", "21", "scope", "context"),
+                Map.of("name", "$vip", "value", "true", "scope", "context"),
+                Map.of("name", "$plano", "value", "pro", "scope", "context")
+        ));
+        var adult = node("adult", "text", 0, 200, "validation", "$idade >= 18");
+        var checkNeg = node("checkNeg", "text", 0, 300, "validation", "!$bloqueado");
+        var checkPlan = node("checkPlan", "text", 0, 400, "validation", "$plano == 'pro'");
+        var checkVip = node("checkVip", "text", 0, 500, "validation", "$vip == true");
+        var checkSame = node("checkSame", "question", 0, 600, "validation", "$nome == $esperado");
+        data(checkSame).put("text", "Prazer, $nome! Seu plano $plano custa R$ 50.");
+
+        var g = graph(
+                List.of(ask, capture, adult, checkNeg, checkPlan, checkVip, checkSame),
+                List.of(
+                        edge("e1", "ask", "capture", false),
+                        edge("e2", "capture", "adult", false),
+                        edge("e3", "adult", "checkNeg", false),
+                        edge("e4", "checkNeg", "checkPlan", false),
+                        edge("e5", "checkPlan", "checkVip", false),
+                        edge("e6", "checkVip", "checkSame", false)
+                )
+        );
+        var started = LocalRuntime.start(g, Map.of("$esperado", "Maria"));
+        var resumed = LocalRuntime.resume(g, started.state(), new Input("Maria", null, Set.of()));
+        assertThat(resumed.state().currentNodeId()).isEqualTo("checkSame");
+        assertThat(resumed.state().context()).containsEntry("nome", "Maria").containsEntry("esperado", "Maria");
+        assertThat(resumed.outputs()).extracting(Output::text)
+                .endsWith("Prazer, Maria! Seu plano pro custa R$ 50.");
+    }
+
+    @Test void interpolatesInitialGlobalVariableInStartNodeResponse() {
+        var greeting = start("greeting", "question");
+        data(greeting).put("text", "Olá $cliente");
+        var doc = canvas(List.of(greeting), List.of());
+        doc.put("variables", Map.of("$cliente", "José"));
+        var started = LocalRuntime.start(LocalRuntime.compile(doc).graph(), Map.of());
+        assertThat(started.outputs()).extracting(Output::text).containsExactly("Olá José");
     }
 }

@@ -1,0 +1,261 @@
+package com.tabula.tabula_backend.runtime.nlu;
+
+import ai.djl.huggingface.tokenizers.Encoding;
+import ai.djl.huggingface.tokenizers.HuggingFaceTokenizer;
+import ai.onnxruntime.OnnxTensor;
+import ai.onnxruntime.OrtEnvironment;
+import ai.onnxruntime.OrtException;
+import ai.onnxruntime.OrtSession;
+import com.tabula.tabula_backend.flow.dto.ProjectNluDtos.Intent;
+import com.tabula.tabula_backend.flow.dto.ProjectNluDtos.Library;
+import jakarta.annotation.PreDestroy;
+import java.io.IOException;
+import java.nio.LongBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Embedded local ONNX Runtime embeddings classifier (for example, intfloat/multilingual-e5-small
+ * or sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2).
+ *
+ * Intent example vectors are cached in memory per project and NLU revision so each turn runs
+ * a single forward pass on the user's message.
+ */
+public class OnnxEmbeddingNluClassifier implements NluClassifier, AutoCloseable {
+    private static final int MAX_CACHED_PROJECTS = 256;
+
+    private final Path modelPath;
+    private final Path tokenizerPath;
+    private final String queryPrefix;
+    private final String examplePrefix;
+    private final double threshold;
+    private final double minMargin;
+
+    private final Object initLock = new Object();
+    private volatile Engine engine;
+    private final ConcurrentHashMap<String, CachedIndex> cache = new ConcurrentHashMap<>();
+
+    private record Engine(OrtEnvironment env, OrtSession session, HuggingFaceTokenizer tokenizer, boolean needsTokenTypeIds) {}
+    private record IntentVectors(String intent, List<float[]> vectors, List<String> normalizedExamples) {}
+    private record CachedIndex(long revision, String fingerprint, List<IntentVectors> intents) {}
+
+    public OnnxEmbeddingNluClassifier(
+            Path modelPath,
+            Path tokenizerPath,
+            String queryPrefix,
+            String examplePrefix,
+            double threshold,
+            double minMargin
+    ) {
+        this.modelPath = Objects.requireNonNull(modelPath);
+        this.tokenizerPath = Objects.requireNonNull(tokenizerPath);
+        this.queryPrefix = queryPrefix == null ? "" : queryPrefix;
+        this.examplePrefix = examplePrefix == null ? "" : examplePrefix;
+        this.threshold = threshold;
+        this.minMargin = minMargin;
+    }
+
+    @Override
+    public String providerName() {
+        return "onnx";
+    }
+
+    @Override
+    public Recognition classify(String projectId, String text, Library library, long libraryRevision) {
+        if (library == null) return Recognition.empty(providerName(), libraryRevision);
+        var matchedEntities = EntityMatcher.extract(text, library.entities());
+        var entityNames = EntityMatcher.entityNames(matchedEntities);
+        if (library.intents() == null || library.intents().isEmpty()) {
+            return new Recognition(null, null, entityNames, matchedEntities, List.of(), providerName(), libraryRevision);
+        }
+        String normalizedInput = EntityMatcher.normalize(text);
+        if (normalizedInput.isEmpty()) {
+            return new Recognition(null, null, entityNames, matchedEntities, List.of(), providerName(), libraryRevision);
+        }
+
+        Engine active = ensureLoaded();
+        CachedIndex index = indexFor(active, projectId, library, libraryRevision);
+        if (index.intents().isEmpty()) {
+            return new Recognition(null, null, entityNames, matchedEntities, List.of(), providerName(), libraryRevision);
+        }
+
+        float[] queryVector = embed(active, queryPrefix + text.strip());
+        var candidates = new ArrayList<Candidate>(index.intents().size());
+        for (IntentVectors entry : index.intents()) {
+            double best = 0.0;
+            for (int i = 0; i < entry.vectors().size(); i++) {
+                if (entry.normalizedExamples().get(i).equals(normalizedInput)) {
+                    best = 1.0;
+                    break;
+                }
+                double sim = dot(queryVector, entry.vectors().get(i));
+                if (sim > best) best = sim;
+            }
+            candidates.add(new Candidate(entry.intent(), LexicalNluClassifier.round4(best)));
+        }
+
+        return LexicalNluClassifier.selectWinner(candidates, entityNames, matchedEntities, providerName(), libraryRevision, threshold, minMargin);
+    }
+
+    private CachedIndex indexFor(Engine active, String projectId, Library library, long revision) {
+        String key = projectId == null ? "__default__" : projectId;
+        String fp = fingerprint(library);
+        CachedIndex existing = cache.get(key);
+        if (existing != null && existing.revision() == revision && existing.fingerprint().equals(fp)) {
+            return existing;
+        }
+        var built = new ArrayList<IntentVectors>();
+        for (Intent intent : library.intents()) {
+            if (intent == null || intent.examples() == null || intent.examples().isEmpty()) continue;
+            var vectors = new ArrayList<float[]>();
+            var norms = new ArrayList<String>();
+            for (String example : intent.examples()) {
+                if (example == null || example.isBlank()) continue;
+                String norm = EntityMatcher.normalize(example);
+                if (norm.isEmpty()) continue;
+                vectors.add(embed(active, examplePrefix + example.strip()));
+                norms.add(norm);
+            }
+            if (!vectors.isEmpty()) {
+                built.add(new IntentVectors(intent.name(), List.copyOf(vectors), List.copyOf(norms)));
+            }
+        }
+        CachedIndex next = new CachedIndex(revision, fp, List.copyOf(built));
+        if (cache.size() >= MAX_CACHED_PROJECTS && !cache.containsKey(key)) {
+            cache.clear();
+        }
+        cache.put(key, next);
+        return next;
+    }
+
+    private Engine ensureLoaded() {
+        Engine current = engine;
+        if (current != null) return current;
+        synchronized (initLock) {
+            if (engine != null) return engine;
+            if (!Files.isRegularFile(modelPath)) {
+                throw new NluUnavailableException("Modelo ONNX não encontrado em: " + modelPath.toAbsolutePath());
+            }
+            if (!Files.isRegularFile(tokenizerPath)) {
+                throw new NluUnavailableException("Tokenizer não encontrado em: " + tokenizerPath.toAbsolutePath());
+            }
+            try {
+                OrtEnvironment env = OrtEnvironment.getEnvironment();
+                var options = new OrtSession.SessionOptions();
+                OrtSession session = env.createSession(modelPath.toString(), options);
+                HuggingFaceTokenizer tokenizer = HuggingFaceTokenizer.newInstance(
+                        tokenizerPath,
+                        Map.of("truncation", "true", "maxLength", "256", "padding", "false")
+                );
+                boolean needsTokenTypes = session.getInputNames().contains("token_type_ids");
+                engine = new Engine(env, session, tokenizer, needsTokenTypes);
+                return engine;
+            } catch (OrtException | IOException | RuntimeException ex) {
+                throw new NluUnavailableException("Não foi possível inicializar o motor ONNX de embeddings.", ex);
+            }
+        }
+    }
+
+    private float[] embed(Engine active, String text) {
+        Encoding encoding = active.tokenizer().encode(text);
+        long[] ids = encoding.getIds();
+        long[] mask = encoding.getAttentionMask();
+        long[] shape = new long[]{1, ids.length};
+        Map<String, OnnxTensor> inputs = new LinkedHashMap<>();
+        try {
+            inputs.put("input_ids", OnnxTensor.createTensor(active.env(), LongBuffer.wrap(ids), shape));
+            inputs.put("attention_mask", OnnxTensor.createTensor(active.env(), LongBuffer.wrap(mask), shape));
+            if (active.needsTokenTypeIds()) {
+                long[] types = encoding.getTypeIds();
+                if (types == null || types.length != ids.length) types = new long[ids.length];
+                inputs.put("token_type_ids", OnnxTensor.createTensor(active.env(), LongBuffer.wrap(types), shape));
+            }
+            try (OrtSession.Result output = active.session().run(inputs)) {
+                Object raw = output.get(0).getValue();
+                float[] pooled = meanPool(raw, mask);
+                return normalizeL2(pooled);
+            }
+        } catch (OrtException | RuntimeException ex) {
+            throw new NluUnavailableException("Falha na inferência ONNX de embeddings.", ex);
+        } finally {
+            for (OnnxTensor tensor : inputs.values()) {
+                tensor.close();
+            }
+        }
+    }
+
+    private static float[] meanPool(Object raw, long[] mask) {
+        if (raw instanceof float[][][] batch && batch.length > 0 && batch[0].length > 0) {
+            float[][] tokens = batch[0];
+            int dims = tokens[0].length;
+            float[] sum = new float[dims];
+            float count = 0f;
+            int len = Math.min(tokens.length, mask.length);
+            for (int t = 0; t < len; t++) {
+                if (mask[t] == 0) continue;
+                float[] vec = tokens[t];
+                for (int d = 0; d < dims; d++) sum[d] += vec[d];
+                count += 1f;
+            }
+            if (count > 0f) {
+                for (int d = 0; d < dims; d++) sum[d] /= count;
+            }
+            return sum;
+        }
+        if (raw instanceof float[][] pooled && pooled.length > 0) {
+            return Arrays.copyOf(pooled[0], pooled[0].length);
+        }
+        throw new NluUnavailableException("Formato de saída do modelo ONNX não suportado.");
+    }
+
+    private static float[] normalizeL2(float[] vector) {
+        double norm = 0.0;
+        for (float v : vector) norm += (double) v * v;
+        if (norm == 0.0) return vector;
+        float inv = (float) (1.0 / Math.sqrt(norm));
+        for (int i = 0; i < vector.length; i++) vector[i] *= inv;
+        return vector;
+    }
+
+    private static double dot(float[] a, float[] b) {
+        int len = Math.min(a.length, b.length);
+        double sum = 0.0;
+        for (int i = 0; i < len; i++) sum += (double) a[i] * b[i];
+        return sum;
+    }
+
+    private static String fingerprint(Library library) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            for (Intent intent : library.intents()) {
+                if (intent == null) continue;
+                digest.update(intent.name().getBytes(StandardCharsets.UTF_8));
+                digest.update((byte) 0);
+                if (intent.examples() != null) {
+                    for (String ex : intent.examples()) {
+                        if (ex != null) digest.update(ex.getBytes(StandardCharsets.UTF_8));
+                        digest.update((byte) 1);
+                    }
+                }
+                digest.update((byte) 2);
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (Exception ex) {
+            throw new IllegalStateException(ex);
+        }
+    }
+
+    @PreDestroy
+    @Override
+    public void close() {
+        Engine current = engine;
+        engine = null;
+        if (current == null) return;
+        try { current.tokenizer().close(); } catch (Exception ignored) {}
+        try { current.session().close(); } catch (Exception ignored) {}
+    }
+}

@@ -1,6 +1,9 @@
 package com.tabula.tabula_backend.runtime;
 
+import java.math.BigDecimal;
+import java.text.Normalizer;
 import java.util.*;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -14,14 +17,17 @@ public final class LocalRuntime {
     private static final int MAX_STEPS = 500;
     private static final String DEFAULT_HANDLE = "__tabula_default_output__";
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_]{1,128}");
-    private static final Pattern COMPARISON = Pattern.compile("^\\$([A-Za-z0-9_]{1,128})\\s*(==|!=)\\s*\"([^\"\\\\]*)\"$");
-    private static final Pattern REFERENCE = Pattern.compile("^\\$([A-Za-z0-9_]{1,128})$");
+    private static final Pattern VAR_TOKEN = Pattern.compile("\\$([A-Za-z_][A-Za-z0-9_]{0,127})");
+    private static final Pattern COMPARISON = Pattern.compile(
+            "^\\$([A-Za-z0-9_]{1,128})\\s*(==|!=|>=|<=|>|<)\\s*(?:\"([^\"\\\\]*)\"|'([^'\\\\]*)'|\\$([A-Za-z0-9_]{1,128})|(true|false)|(-?\\d+(?:\\.\\d+)?))$");
+    private static final Pattern REFERENCE = Pattern.compile("^(!)?\\$([A-Za-z0-9_]{1,128})$");
 
     private LocalRuntime() {}
 
     public enum Mode { WAITING, FINISHED, DIAGNOSTIC }
     public record Diagnostic(String code, String elementId) {}
     public record Output(String nodeId, String text) {}
+    public record Option(String id, String label) {}
     public record State(String currentNodeId, Mode mode, Map<String, Object> context) {
         public State {
             Objects.requireNonNull(mode);
@@ -34,11 +40,15 @@ public final class LocalRuntime {
         }
         public static Input empty() { return new Input(null, null, Set.of()); }
     }
-    public record Result(State state, List<Output> outputs, List<String> visited, List<Diagnostic> diagnostics) {
+    public record Result(State state, List<Output> outputs, List<String> visited, List<Diagnostic> diagnostics, List<Option> options) {
+        public Result(State state, List<Output> outputs, List<String> visited, List<Diagnostic> diagnostics) {
+            this(state, outputs, visited, diagnostics, List.of());
+        }
         public Result {
             outputs = List.copyOf(outputs);
             visited = List.copyOf(visited);
             diagnostics = List.copyOf(diagnostics);
+            options = options == null ? List.of() : List.copyOf(options);
         }
     }
     public record Compilation(Graph graph, List<Diagnostic> diagnostics) {
@@ -58,12 +68,24 @@ public final class LocalRuntime {
         }
     }
     private enum Behavior { WAIT, ADVANCE }
-    private enum ConditionKind { BOOLEAN, INTENT, ENTITY, REFERENCE, EQUALS, NOT_EQUALS }
-    private record Condition(ConditionKind kind, String name, String expected) {}
-    private record Edge(String target, boolean fallback) {}
+    private enum ConditionKind { BOOLEAN, INTENT, ENTITY, REFERENCE, NOT_REFERENCE, COMPARE }
+    private enum CompareOp { EQ, NE, GT, GE, LT, LE }
+    private enum RhsKind { STRING, BOOLEAN, NUMBER, VARIABLE }
+    private record Condition(ConditionKind kind, String name, CompareOp op, RhsKind rhsKind, String expected) {
+        Condition(ConditionKind kind, String name, String expected) {
+            this(kind, name, null, null, expected);
+        }
+    }
+    private record Edge(String target, String sourceHandle, boolean fallback) {}
     private record Position(double x, double y) {}
-    private record Node(String id, Behavior behavior, String text, Condition condition, Map<String, Object> assignments,
-                        Position absolute, List<Edge> children) {}
+    private record NodeOption(String id, String label, String response) {}
+    private record Node(String id, boolean isOptions, Behavior behavior, String text, Condition condition, Map<String, Object> assignments,
+                        Position absolute, List<Edge> children, List<NodeOption> options) {
+        List<Option> publicOptions() {
+            if (!isOptions || options.isEmpty()) return List.of();
+            return options.stream().map(opt -> new Option(opt.id(), opt.label())).toList();
+        }
+    }
     private record Draft(String id, String type, Map<?, ?> data, String parent, Position position) {}
 
     /** Accepts a deserialized schemaVersion=1 canvas. The input is never modified. */
@@ -87,14 +109,14 @@ public final class LocalRuntime {
                 || zoom.doubleValue() < 0.01 || zoom.doubleValue() > 100) throw invalid("INVALID_VIEWPORT", null);
         if (canvas.containsKey("ibm")) throw invalid("UNSUPPORTED_IBM_CONTENT", null);
         Map<String, Object> initial;
-        try { initial = canvas.containsKey("variables") ? immutableJsonMap(stringMap(canvas.get("variables"))) : Map.of(); }
+        try { initial = canvas.containsKey("variables") ? immutableJsonMap(normalizeVariableMap(stringMap(canvas.get("variables")))) : Map.of(); }
         catch (IllegalArgumentException ex) { throw invalid("INVALID_CONTEXT", null); }
         var drafts = new LinkedHashMap<String, Draft>();
         for (Object value : sourceNodes) {
             var item = object(value, "INVALID_NODE", null);
             String id = id(item.get("id"), "INVALID_NODE_ID", null);
             String type = item.get("type") instanceof String s ? s : "";
-            if (!Set.of("group", "text", "standard", "question").contains(type)) throw invalid("UNSUPPORTED_NODE_TYPE", id);
+            if (!Set.of("group", "text", "standard", "question", "options").contains(type)) throw invalid("UNSUPPORTED_NODE_TYPE", id);
             var data = object(item.get("data"), "INVALID_NODE_DATA", id);
             var position = object(item.get("position"), "INVALID_POSITION", id);
             double x = coordinate(position.get("x"), id), y = coordinate(position.get("y"), id);
@@ -108,6 +130,7 @@ public final class LocalRuntime {
         var fallbacks = new HashSet<String>();
         var pairs = new HashSet<String>();
         var normalTargets = new HashSet<String>();
+        var optionTargets = new HashSet<String>();
         var fallbackTargets = new HashSet<String>();
         for (Object value : sourceEdges) {
             var edge = object(value, "INVALID_EDGE", null);
@@ -118,7 +141,8 @@ public final class LocalRuntime {
             Draft from = drafts.get(source), to = drafts.get(target);
             if (from == null || to == null) throw invalid("EDGE_NODE_NOT_FOUND", edgeId);
             if ("group".equals(from.type()) || "group".equals(to.type())) throw invalid("GROUP_EXECUTION_EDGE", edgeId);
-            validateHandle(from, edge.get("sourceHandle"), edgeId);
+            String sourceHandle = edge.get("sourceHandle") == null ? null : id(edge.get("sourceHandle"), "INVALID_SOURCE_HANDLE", edgeId);
+            validateHandle(from, sourceHandle, edgeId);
             if (edge.get("targetHandle") != null) throw invalid("UNSUPPORTED_TARGET_HANDLE", edgeId);
             boolean fallback = false;
             if (edge.get("data") != null) {
@@ -130,9 +154,13 @@ public final class LocalRuntime {
                 }
             }
             if (fallback && !fallbacks.add(source)) throw invalid("MULTIPLE_FALLBACKS", source);
-            if (!pairs.add(source + "\u0000" + target + "\u0000" + fallback)) throw invalid("DUPLICATE_TRANSITION", edgeId);
-            (fallback ? fallbackTargets : normalTargets).add(target);
-            edges.computeIfAbsent(source, ignored -> new ArrayList<>()).add(new Edge(target, fallback));
+            String handleKey = sourceHandle == null ? "" : sourceHandle;
+            if (!pairs.add(source + "\u0000" + target + "\u0000" + handleKey + "\u0000" + fallback)) throw invalid("DUPLICATE_TRANSITION", edgeId);
+            boolean optionBound = !fallback && "options".equals(from.type()) && sourceHandle != null && !DEFAULT_HANDLE.equals(sourceHandle);
+            if (fallback) fallbackTargets.add(target);
+            else if (optionBound) optionTargets.add(target);
+            else normalTargets.add(target);
+            edges.computeIfAbsent(source, ignored -> new ArrayList<>()).add(new Edge(target, sourceHandle, fallback));
         }
         String start = null;
         var nodes = new LinkedHashMap<String, Node>();
@@ -149,7 +177,7 @@ public final class LocalRuntime {
             if (d.data().containsKey("isOpen") && !Boolean.FALSE.equals(d.data().get("isOpen"))) throw invalid("UNSUPPORTED_OPEN_NODE", d.id());
             if (d.data().containsKey("generative") && !Boolean.FALSE.equals(d.data().get("generative"))) throw invalid("UNSUPPORTED_GENERATIVE", d.id());
             if (d.data().containsKey("original") || d.data().containsKey("condition") || d.data().containsKey("conditions")) throw invalid("UNSUPPORTED_NODE_SEMANTICS", d.id());
-            validateOutputs(d);
+            List<NodeOption> parsedOptions = parseOutputs(d);
             if (d.data().get("text") != null && !(d.data().get("text") instanceof String)) throw invalid("INVALID_RESPONSE", d.id());
             String text = d.data().get("text") instanceof String s ? s : "";
             if (text.length() > 10000) throw invalid("RESPONSE_TOO_LARGE", d.id());
@@ -158,11 +186,14 @@ public final class LocalRuntime {
                     .thenComparingDouble(e -> positions.get(e.target()).y())
                     .thenComparingDouble(e -> positions.get(e.target()).x())
                     .thenComparing(Edge::target));
-            boolean fallbackOnly = fallbackTargets.contains(d.id()) && !normalTargets.contains(d.id()) && !Boolean.TRUE.equals(d.data().get("isStart"));
-            boolean noCondition = !d.data().containsKey("conditionType") && !d.data().containsKey("conditionValue");
-            Condition condition = fallbackOnly && noCondition ? null : condition(d);
+            boolean unconditionalTarget = (fallbackTargets.contains(d.id()) || optionTargets.contains(d.id()))
+                    && !normalTargets.contains(d.id())
+                    && !Boolean.TRUE.equals(d.data().get("isStart"));
+            Object rawConditionValue = d.data().get("conditionValue");
+            boolean noCondition = rawConditionValue == null || (rawConditionValue instanceof String s && s.isBlank());
+            Condition condition = unconditionalTarget && noCondition ? null : condition(d);
             Behavior behavior = behavior(d);
-            nodes.put(d.id(), new Node(d.id(), behavior, text, condition, assignments(d), positions.get(d.id()), List.copyOf(children)));
+            nodes.put(d.id(), new Node(d.id(), "options".equals(d.type()), behavior, text, condition, assignments(d), positions.get(d.id()), List.copyOf(children), parsedOptions));
         }
         if (start == null) throw invalid("START_NODE_REQUIRED", null);
         return new Graph(nodes, start, initial);
@@ -192,18 +223,35 @@ public final class LocalRuntime {
         return cache.get(draft.id());
     }
 
-    private static void validateOutputs(Draft draft) {
+    private static List<NodeOption> parseOutputs(Draft draft) {
         Object raw = draft.data().get("outputs");
-        if (raw == null) return;
+        boolean isOptions = "options".equals(draft.type());
+        if (raw == null) return List.of();
         if (!(raw instanceof List<?> outputs) || outputs.size() > 100) throw invalid("INVALID_OUTPUTS", draft.id());
         var ids = new HashSet<String>();
+        var parsed = new ArrayList<NodeOption>();
+        int index = 0;
         for (Object value : outputs) {
+            index++;
             var output = object(value, "INVALID_OUTPUTS", draft.id());
             String outputId = id(output.get("id"), "INVALID_OUTPUTS", draft.id());
             if (!ids.add(outputId)) throw invalid("DUPLICATE_OUTPUT_ID", draft.id());
-            Object response = output.get("response");
-            if (response != null && (!(response instanceof String s) || !s.isEmpty())) throw invalid("UNSUPPORTED_OUTPUT_RESPONSE", draft.id());
+            Object responseObj = output.get("response");
+            String response = "";
+            if (responseObj != null) {
+                if (!(responseObj instanceof String s)) throw invalid("INVALID_OUTPUTS", draft.id());
+                if (!isOptions && !s.isEmpty()) throw invalid("UNSUPPORTED_OUTPUT_RESPONSE", draft.id());
+                if (s.length() > 10000) throw invalid("RESPONSE_TOO_LARGE", draft.id());
+                response = s;
+            }
+            if (isOptions) {
+                Object nameObj = output.get("name") != null ? output.get("name") : output.get("label");
+                if (nameObj != null && !(nameObj instanceof String)) throw invalid("INVALID_OUTPUTS", draft.id());
+                String label = nameObj instanceof String s && !s.isBlank() ? s.strip() : "Opção " + index;
+                parsed.add(new NodeOption(outputId, label, response));
+            }
         }
+        return List.copyOf(parsed);
     }
 
     private static void validateHandle(Draft from, Object value, String edgeId) {
@@ -223,6 +271,12 @@ public final class LocalRuntime {
     }
 
     private static Behavior behavior(Draft d) {
+        if ("options".equals(d.type())) {
+            if (d.data().containsKey("waitForUserInput") && !(d.data().get("waitForUserInput") instanceof Boolean)) {
+                throw invalid("INVALID_WAIT_BEHAVIOR", d.id());
+            }
+            return Behavior.WAIT;
+        }
         if (d.data().containsKey("waitForUserInput")) {
             if (!(d.data().get("waitForUserInput") instanceof Boolean wait)) {
                 throw invalid("INVALID_WAIT_BEHAVIOR", d.id());
@@ -233,9 +287,12 @@ public final class LocalRuntime {
     }
 
     private static Condition condition(Draft d) {
-        if (!(d.data().get("conditionType") instanceof String type) || !(d.data().get("conditionValue") instanceof String raw) || raw.isBlank()) {
+        Object rawType = d.data().get("conditionType");
+        if (rawType != null && !(rawType instanceof String)) throw invalid("UNSUPPORTED_CONDITION", d.id());
+        if (!(d.data().get("conditionValue") instanceof String raw) || raw.isBlank()) {
             throw invalid("CONDITION_REQUIRED", d.id());
         }
+        String type = rawType instanceof String s && !s.isBlank() ? s : "intent";
         String value = raw.strip();
         return switch (type) {
             case "boolean" -> {
@@ -248,9 +305,38 @@ public final class LocalRuntime {
             }
             case "validation" -> {
                 var comparison = COMPARISON.matcher(value);
+                if (comparison.matches()) {
+                    String lhs = comparison.group(1);
+                    CompareOp op = switch (comparison.group(2)) {
+                        case "==" -> CompareOp.EQ;
+                        case "!=" -> CompareOp.NE;
+                        case ">" -> CompareOp.GT;
+                        case ">=" -> CompareOp.GE;
+                        case "<" -> CompareOp.LT;
+                        case "<=" -> CompareOp.LE;
+                        default -> throw invalid("UNSUPPORTED_CONDITION", d.id());
+                    };
+                    if (comparison.group(3) != null || comparison.group(4) != null) {
+                        if (op != CompareOp.EQ && op != CompareOp.NE) throw invalid("UNSUPPORTED_CONDITION", d.id());
+                        String literal = comparison.group(3) != null ? comparison.group(3) : comparison.group(4);
+                        yield new Condition(ConditionKind.COMPARE, lhs, op, RhsKind.STRING, literal);
+                    }
+                    if (comparison.group(5) != null) {
+                        yield new Condition(ConditionKind.COMPARE, lhs, op, RhsKind.VARIABLE, comparison.group(5));
+                    }
+                    if (comparison.group(6) != null) {
+                        if (op != CompareOp.EQ && op != CompareOp.NE) throw invalid("UNSUPPORTED_CONDITION", d.id());
+                        yield new Condition(ConditionKind.COMPARE, lhs, op, RhsKind.BOOLEAN, comparison.group(6));
+                    }
+                    if (comparison.group(7) != null) {
+                        yield new Condition(ConditionKind.COMPARE, lhs, op, RhsKind.NUMBER, comparison.group(7));
+                    }
+                    throw invalid("UNSUPPORTED_CONDITION", d.id());
+                }
                 var reference = REFERENCE.matcher(value);
-                if (comparison.matches()) yield new Condition("==".equals(comparison.group(2)) ? ConditionKind.EQUALS : ConditionKind.NOT_EQUALS, comparison.group(1), comparison.group(3));
-                if (reference.matches()) yield new Condition(ConditionKind.REFERENCE, reference.group(1), null);
+                if (reference.matches()) {
+                    yield new Condition(reference.group(1) != null ? ConditionKind.NOT_REFERENCE : ConditionKind.REFERENCE, reference.group(2), null);
+                }
                 throw invalid("UNSUPPORTED_CONDITION", d.id());
             }
             default -> throw invalid("UNSUPPORTED_CONDITION", d.id());
@@ -264,12 +350,38 @@ public final class LocalRuntime {
         var result = new LinkedHashMap<String, Object>();
         for (Object item : list) {
             var variable = object(item, "INVALID_VARIABLE", d.id());
-            if (!"context".equals(variable.get("scope"))) throw invalid("UNSUPPORTED_VARIABLE_SCOPE", d.id());
-            if (!(variable.get("name") instanceof String name) || !NAME.matcher(name).matches() || !(variable.get("value") instanceof String text)) throw invalid("INVALID_VARIABLE", d.id());
+            Object scope = variable.get("scope");
+            if (scope != null && !"context".equals(scope) && !"node".equals(scope)) {
+                throw invalid("UNSUPPORTED_VARIABLE_SCOPE", d.id());
+            }
+            if (!(variable.get("name") instanceof String rawName) || !(variable.get("value") instanceof String text)) {
+                throw invalid("INVALID_VARIABLE", d.id());
+            }
+            String name = normalizeVarName(rawName);
+            if (name == null) throw invalid("INVALID_VARIABLE", d.id());
             if (result.containsKey(name)) throw invalid("DUPLICATE_VARIABLE", d.id());
             result.put(name, text);
         }
         return Collections.unmodifiableMap(result);
+    }
+
+    private static String normalizeVarName(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.strip();
+        if (!trimmed.startsWith("$")) return null;
+        String name = trimmed.substring(1);
+        return NAME.matcher(name).matches() ? name : null;
+    }
+
+    private static Map<String, Object> normalizeVariableMap(Map<String, Object> raw) {
+        var normalized = new LinkedHashMap<String, Object>();
+        for (var entry : raw.entrySet()) {
+            String key = entry.getKey().strip();
+            if (key.startsWith("$")) key = key.substring(1);
+            if (key.isEmpty()) throw new IllegalArgumentException("Invalid variable key");
+            normalized.put(key, entry.getValue());
+        }
+        return normalized;
     }
 
     /** Initializes execution. The start condition is evaluated with no recognized intent/entity. */
@@ -277,7 +389,7 @@ public final class LocalRuntime {
         Objects.requireNonNull(graph);
         var merged = new LinkedHashMap<String, Object>(graph.initialContext);
         try {
-            merged.putAll(immutableJsonMap(context));
+            merged.putAll(immutableJsonMap(normalizeVariableMap(context == null ? Map.of() : new LinkedHashMap<>(context))));
         } catch (IllegalArgumentException ex) {
             return failure(new State(null, Mode.DIAGNOSTIC, Map.of()), "INVALID_CONTEXT", null, List.of(), List.of());
         }
@@ -296,30 +408,140 @@ public final class LocalRuntime {
                 || graph.nodes.get(state.currentNodeId()).behavior() != Behavior.WAIT) {
             return failure(state, "INVALID_RUNTIME_STATE", state.currentNodeId(), List.of(), List.of());
         }
-        Node current = graph.nodes.get(state.currentNodeId());
-        if (current.children().isEmpty()) return new Result(new State(current.id(), Mode.FINISHED, state.context()), List.of(), List.of(), List.of());
-        String next = choose(current, graph, input, state.context());
-        if (next == null) return failure(state, "NO_MATCHING_TRANSITION", current.id(), List.of(), List.of());
-        return run(graph, state, next, input);
+        var baseContext = new LinkedHashMap<>(state.context());
+        if (input.text() != null) baseContext.put("input", input.text());
+        var workingState = new State(state.currentNodeId(), state.mode(), baseContext);
+        Node current = graph.nodes.get(workingState.currentNodeId());
+        if (current.isOptions()) {
+            NodeOption chosen = matchOption(current.options(), input.text());
+            if (chosen != null) {
+                var prefixOutputs = new ArrayList<Output>();
+                if (!chosen.response().isEmpty()) {
+                    prefixOutputs.add(new Output(current.id(), interpolate(chosen.response(), workingState.context())));
+                }
+                String next = chooseForOption(current, chosen.id(), graph, input, workingState.context());
+                if (next == null) {
+                    return new Result(new State(current.id(), Mode.FINISHED, workingState.context()), prefixOutputs, List.of(), List.of(), List.of());
+                }
+                return run(graph, workingState, next, input, prefixOutputs);
+            }
+            if (current.children().isEmpty()) return new Result(new State(current.id(), Mode.FINISHED, workingState.context()), List.of(), List.of(), List.of());
+            String next = chooseWhenNoOptionMatched(current, graph, input, workingState.context());
+            if (next == null) return failure(workingState, "NO_MATCHING_TRANSITION", current.id(), List.of(), List.of());
+            return run(graph, workingState, next, input, List.of());
+        }
+        if (current.children().isEmpty()) return new Result(new State(current.id(), Mode.FINISHED, workingState.context()), List.of(), List.of(), List.of());
+        String next = choose(current, graph, input, workingState.context());
+        if (next == null) return failure(workingState, "NO_MATCHING_TRANSITION", current.id(), List.of(), List.of());
+        return run(graph, workingState, next, input, List.of());
     }
 
     private static Result run(Graph graph, State original, String first, Input input) {
+        return run(graph, original, first, input, List.of());
+    }
+
+    private static Result run(Graph graph, State original, String first, Input input, List<Output> initialOutputs) {
         var context = new LinkedHashMap<>(original.context());
-        var outputs = new ArrayList<Output>();
+        var outputs = new ArrayList<Output>(initialOutputs);
         var visited = new ArrayList<String>();
         String id = first;
         for (int step = 0; step < MAX_STEPS; step++) {
             Node node = graph.nodes.get(id);
             visited.add(id);
-            context.putAll(node.assignments());
-            if (!node.text().isEmpty()) outputs.add(new Output(id, node.text()));
-            if (node.behavior() == Behavior.WAIT) return new Result(new State(id, Mode.WAITING, context), outputs, visited, List.of());
-            if (node.children().isEmpty()) return new Result(new State(id, Mode.FINISHED, context), outputs, visited, List.of());
+            for (var entry : node.assignments().entrySet()) {
+                context.put(entry.getKey(), resolveAssignment(entry.getValue(), context));
+            }
+            if (!node.text().isEmpty()) outputs.add(new Output(id, interpolate(node.text(), context)));
+            if (node.behavior() == Behavior.WAIT) return new Result(new State(id, Mode.WAITING, context), outputs, visited, List.of(), node.publicOptions());
+            if (node.children().isEmpty()) return new Result(new State(id, Mode.FINISHED, context), outputs, visited, List.of(), List.of());
             String next = choose(node, graph, input, context);
             if (next == null) return failure(new State(id, Mode.DIAGNOSTIC, context), "NO_MATCHING_TRANSITION", id, outputs, visited);
             id = next;
         }
         return failure(new State(id, Mode.DIAGNOSTIC, context), "STEP_LIMIT_EXCEEDED", id, outputs, visited);
+    }
+
+    private static Object resolveAssignment(Object value, Map<String, Object> context) {
+        if (!(value instanceof String text)) return value;
+        String trimmed = text.strip();
+        var singleRef = REFERENCE.matcher(trimmed);
+        if (singleRef.matches() && singleRef.group(1) == null) {
+            String refName = singleRef.group(2);
+            if (context.containsKey(refName)) return context.get(refName);
+        }
+        return interpolate(text, context);
+    }
+
+    private static String interpolate(String text, Map<String, Object> context) {
+        if (text == null || text.indexOf('$') < 0 || context.isEmpty()) return text;
+        Matcher matcher = VAR_TOKEN.matcher(text);
+        var sb = new StringBuilder();
+        while (matcher.find()) {
+            String key = matcher.group(1);
+            if (context.containsKey(key)) {
+                Object val = context.get(key);
+                matcher.appendReplacement(sb, Matcher.quoteReplacement(val == null ? "" : String.valueOf(val)));
+            } else {
+                matcher.appendReplacement(sb, Matcher.quoteReplacement(matcher.group(0)));
+            }
+        }
+        matcher.appendTail(sb);
+        return sb.toString();
+    }
+
+    private static NodeOption matchOption(List<NodeOption> options, String rawText) {
+        if (options.isEmpty() || rawText == null || rawText.isBlank()) return null;
+        String trimmed = rawText.strip();
+        for (NodeOption option : options) {
+            if (option.id().equals(trimmed)) return option;
+        }
+        String normalized = normalizeOptionText(trimmed);
+        if (!normalized.isEmpty()) {
+            for (NodeOption option : options) {
+                if (normalizeOptionText(option.label()).equals(normalized)) return option;
+            }
+        }
+        try {
+            int idx = Integer.parseInt(trimmed);
+            if (idx >= 1 && idx <= options.size()) return options.get(idx - 1);
+        } catch (NumberFormatException ignored) {}
+        return null;
+    }
+
+    private static String normalizeOptionText(String value) {
+        String decomposed = Normalizer.normalize(value.toLowerCase(Locale.ROOT), Normalizer.Form.NFD);
+        return decomposed.replaceAll("\\p{M}+", "").replaceAll("[^a-z0-9]+", " ").strip();
+    }
+
+    private static String chooseForOption(Node parent, String optionId, Graph graph, Input input, Map<String, Object> context) {
+        String directTarget = null;
+        for (Edge edge : parent.children()) {
+            if (edge.fallback() || !optionId.equals(edge.sourceHandle())) continue;
+            Condition cond = graph.nodes.get(edge.target()).condition();
+            if (cond == null || matches(cond, input, context)) return edge.target();
+            if (directTarget == null && !(cond.kind() == ConditionKind.BOOLEAN && "false".equals(cond.name()))) {
+                directTarget = edge.target();
+            }
+        }
+        return directTarget;
+    }
+
+    private static String chooseWhenNoOptionMatched(Node parent, Graph graph, Input input, Map<String, Object> context) {
+        var optionIds = new HashSet<String>();
+        for (NodeOption opt : parent.options()) optionIds.add(opt.id());
+        String fallback = null;
+        for (Edge edge : parent.children()) {
+            if (edge.fallback()) {
+                fallback = edge.target();
+                continue;
+            }
+            Condition cond = graph.nodes.get(edge.target()).condition();
+            if (cond == null) continue;
+            boolean boundToOption = edge.sourceHandle() != null && optionIds.contains(edge.sourceHandle());
+            if (boundToOption && cond.kind() == ConditionKind.BOOLEAN) continue;
+            if (matches(cond, input, context)) return edge.target();
+        }
+        return fallback;
     }
 
     private static String choose(Node parent, Graph graph, Input input, Map<String, Object> context) {
@@ -337,10 +559,100 @@ public final class LocalRuntime {
             case BOOLEAN -> "true".equals(condition.name());
             case INTENT -> condition.name().equals(input.intent());
             case ENTITY -> input.entities().contains(condition.name());
-            case REFERENCE -> Boolean.TRUE.equals(value) || value instanceof String s && !s.isEmpty();
-            case EQUALS -> value instanceof String s && s.equals(condition.expected());
-            case NOT_EQUALS -> value instanceof String s && !s.equals(condition.expected());
+            case REFERENCE -> isTruthy(value);
+            case NOT_REFERENCE -> !isTruthy(value);
+            case COMPARE -> compare(value, condition, context);
         };
+    }
+
+    private static boolean isTruthy(Object value) {
+        if (value == null) return false;
+        if (value instanceof Boolean b) return b;
+        if (value instanceof Number n) return toBigDecimal(n).compareTo(BigDecimal.ZERO) != 0;
+        if (value instanceof String s) return !s.isEmpty() && !"false".equalsIgnoreCase(s.strip());
+        return true;
+    }
+
+    private static boolean compare(Object left, Condition condition, Map<String, Object> context) {
+        CompareOp op = condition.op();
+        return switch (condition.rhsKind()) {
+            case STRING -> {
+                if (!(left instanceof String s)) yield false;
+                yield op == CompareOp.EQ ? s.equals(condition.expected()) : !s.equals(condition.expected());
+            }
+            case BOOLEAN -> {
+                Boolean lb = toBoolean(left);
+                if (lb == null) yield false;
+                boolean rb = Boolean.parseBoolean(condition.expected());
+                yield op == CompareOp.EQ ? lb == rb : lb != rb;
+            }
+            case NUMBER -> {
+                BigDecimal ln = toNumber(left);
+                if (ln == null) yield false;
+                yield compareDecimals(ln, new BigDecimal(condition.expected()), op);
+            }
+            case VARIABLE -> {
+                Object right = context.get(condition.expected());
+                if (left == null || right == null) yield false;
+                if (op == CompareOp.EQ || op == CompareOp.NE) {
+                    boolean eq = valuesEqual(left, right);
+                    yield op == CompareOp.EQ ? eq : !eq;
+                }
+                BigDecimal ln = toNumber(left);
+                BigDecimal rn = toNumber(right);
+                yield ln != null && rn != null && compareDecimals(ln, rn, op);
+            }
+        };
+    }
+
+    private static boolean valuesEqual(Object left, Object right) {
+        if (left == null || right == null) return left == right;
+        BigDecimal ln = toNumber(left);
+        BigDecimal rn = toNumber(right);
+        if (ln != null && rn != null) return ln.compareTo(rn) == 0;
+        Boolean lb = toBoolean(left);
+        Boolean rb = toBoolean(right);
+        if (lb != null && rb != null) return lb.equals(rb);
+        return String.valueOf(left).equals(String.valueOf(right));
+    }
+
+    private static boolean compareDecimals(BigDecimal left, BigDecimal right, CompareOp op) {
+        int cmp = left.compareTo(right);
+        return switch (op) {
+            case EQ -> cmp == 0;
+            case NE -> cmp != 0;
+            case GT -> cmp > 0;
+            case GE -> cmp >= 0;
+            case LT -> cmp < 0;
+            case LE -> cmp <= 0;
+        };
+    }
+
+    private static Boolean toBoolean(Object value) {
+        if (value instanceof Boolean b) return b;
+        if (value instanceof String s) {
+            String trimmed = s.strip().toLowerCase(Locale.ROOT);
+            if ("true".equals(trimmed)) return Boolean.TRUE;
+            if ("false".equals(trimmed)) return Boolean.FALSE;
+        }
+        return null;
+    }
+
+    private static BigDecimal toNumber(Object value) {
+        if (value instanceof Number n) return toBigDecimal(n);
+        if (value instanceof String s) {
+            String trimmed = s.strip();
+            if (trimmed.isEmpty()) return null;
+            try { return new BigDecimal(trimmed); } catch (NumberFormatException ignored) { return null; }
+        }
+        return null;
+    }
+
+    private static BigDecimal toBigDecimal(Number n) {
+        if (n instanceof BigDecimal bd) return bd;
+        if (n instanceof java.math.BigInteger bi) return new BigDecimal(bi);
+        if (n instanceof Long || n instanceof Integer || n instanceof Short || n instanceof Byte) return BigDecimal.valueOf(n.longValue());
+        return BigDecimal.valueOf(n.doubleValue());
     }
 
     private static Result failure(State state, String code, String id, List<Output> outputs, List<String> visited) {
