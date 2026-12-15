@@ -1,0 +1,31 @@
+# syntax=docker/dockerfile:1
+# Dockerfile otimizado para Hugging Face Spaces (Docker SDK — porta 7860, UID 1000, ONNX embutido)
+FROM eclipse-temurin:21-jdk AS build
+WORKDIR /app
+COPY .mvn .mvn
+COPY mvnw pom.xml ./
+RUN chmod +x mvnw && ./mvnw -B dependency:go-offline
+COPY src src
+RUN ./mvnw -B package -DskipTests
+
+FROM eclipse-temurin:21-jre
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN useradd -m -u 1000 user
+USER user
+ENV HOME=/home/user \
+    PATH=/home/user/.local/bin:$PATH \
+    SERVER_PORT=7860 \
+    RUNTIME_NLU_PROVIDER=onnx \
+    RUNTIME_NLU_ONNX_MODEL_DIR=/home/user/app/models/paraphrase-multilingual-MiniLM-L12-v2
+
+WORKDIR /home/user/app
+COPY --from=build --chown=user /app/target/*.jar app.jar
+
+RUN mkdir -p /home/user/app/models/paraphrase-multilingual-MiniLM-L12-v2 && \
+    curl -fsSL -o /home/user/app/models/paraphrase-multilingual-MiniLM-L12-v2/model_quantized.onnx \
+      https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2/resolve/main/onnx/model_quantized.onnx && \
+    curl -fsSL -o /home/user/app/models/paraphrase-multilingual-MiniLM-L12-v2/tokenizer.json \
+      https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2/resolve/main/tokenizer.json
+
+EXPOSE 7860
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-jar", "/home/user/app/app.jar"]
