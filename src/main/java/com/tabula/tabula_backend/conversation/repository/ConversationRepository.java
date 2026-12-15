@@ -1,7 +1,6 @@
 package com.tabula.tabula_backend.conversation.repository;
 
 import com.tabula.tabula_backend.conversation.model.Conversation;
-import jakarta.persistence.LockModeType;
 
 import java.util.Optional;
 
@@ -16,7 +15,6 @@ public interface ConversationRepository extends JpaRepository<Conversation, Stri
     @Query("select c.projectId from Conversation c where c.id = :id")
     Optional<String> findProjectId(String id);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("select c from Conversation c where c.id = :id")
+    @Query(value = "SELECT * FROM conversations WHERE id = :id FOR UPDATE", nativeQuery = true)
     Optional<Conversation> findLocked(String id);
 }
