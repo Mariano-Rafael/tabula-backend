@@ -28,4 +28,4 @@ RUN mkdir -p /home/user/app/models/paraphrase-multilingual-MiniLM-L12-v2 && \
       https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2/resolve/main/tokenizer.json
 
 EXPOSE 7860
-ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-jar", "/home/user/app/app.jar"]
+ENTRYPOINT ["java", "-Djava.net.preferIPv4Stack=true", "-XX:MaxRAMPercentage=75.0", "-jar", "/home/user/app/app.jar"]

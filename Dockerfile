@@ -16,4 +16,4 @@ USER tabula
 EXPOSE 8080
 ENV RUNTIME_NLU_PROVIDER=onnx
 ENV RUNTIME_NLU_ONNX_MODEL_DIR=/app/models/paraphrase-multilingual-MiniLM-L12-v2
-ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-jar", "/app/app.jar"]
+ENTRYPOINT ["java", "-Djava.net.preferIPv4Stack=true", "-XX:MaxRAMPercentage=75.0", "-jar", "/app/app.jar"]
