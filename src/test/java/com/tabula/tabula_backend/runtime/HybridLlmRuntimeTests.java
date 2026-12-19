@@ -1,0 +1,132 @@
+package com.tabula.tabula_backend.runtime;
+
+import com.tabula.tabula_backend.flow.dto.ProjectNluDtos.Intent;
+import com.tabula.tabula_backend.flow.dto.ProjectNluDtos.Library;
+import com.tabula.tabula_backend.runtime.llm.GenerativeResponseService;
+import com.tabula.tabula_backend.runtime.llm.LlmClient;
+import com.tabula.tabula_backend.runtime.llm.LlmProperties;
+import com.tabula.tabula_backend.runtime.nlu.HybridLlmNluClassifier;
+import com.tabula.tabula_backend.runtime.nlu.NluClassifier;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class HybridLlmRuntimeTests {
+    private final ObjectMapper mapper = new ObjectMapper();
+
+    @Test
+    void hybridNluSkipsLlmWhenPrimaryRecognizesAndUsesLlmInGrayZone() {
+        var library = new Library(
+                List.of(
+                        new Intent("negociar_divida", List.of("Quero negociar minha dívida", "Fazer acordo")),
+                        new Intent("segunda_via_boleto", List.of("Quero a segunda via do boleto"))
+                ),
+                List.of()
+        );
+        var llmCalls = new AtomicInteger();
+        LlmClient stubLlm = new LlmClient() {
+            @Override public boolean isConfigured() { return true; }
+            @Override public Optional<String> complete(String system, String user, double temperature, int maxTokens) {
+                llmCalls.incrementAndGet();
+                return Optional.of("{\"intent\":\"negociar_divida\",\"confidence\":0.93}");
+            }
+        };
+        var props = new LlmProperties();
+        props.setEnabled(true);
+        props.setNluMinScore(0.45);
+        props.setNluConfidenceThreshold(0.80);
+
+        // 1. Primary already recognized -> LLM must NOT be called
+        NluClassifier strongPrimary = new NluClassifier() {
+            @Override public Recognition classify(String p, String t, Library l, long rev) {
+                return new Recognition("segunda_via_boleto", 0.91, Set.of(), List.of(),
+                        List.of(new Candidate("segunda_via_boleto", 0.91)), "onnx", rev);
+            }
+            @Override public String providerName() { return "onnx"; }
+        };
+        var hybridStrong = new HybridLlmNluClassifier(strongPrimary, stubLlm, props, mapper);
+        var strongResult = hybridStrong.classify("p1", "Quero outro boleto", library, 1);
+        assertThat(strongResult.intent()).isEqualTo("segunda_via_boleto");
+        assertThat(llmCalls.get()).isZero();
+
+        // 2. Primary in gray zone (0.62, no match) -> LLM resolves to negociar_divida
+        NluClassifier grayPrimary = new NluClassifier() {
+            @Override public Recognition classify(String p, String t, Library l, long rev) {
+                return new Recognition(null, 0.62, Set.of(), List.of(),
+                        List.of(new Candidate("negociar_divida", 0.62), new Candidate("segunda_via_boleto", 0.50)), "onnx", rev);
+            }
+            @Override public String providerName() { return "onnx"; }
+        };
+        var hybridGray = new HybridLlmNluClassifier(grayPrimary, stubLlm, props, mapper);
+        var grayResult = hybridGray.classify("p1", "tô apertado, consegue melhorar a condição?", library, 2);
+        assertThat(grayResult.intent()).isEqualTo("negociar_divida");
+        assertThat(grayResult.confidence()).isEqualTo(0.93);
+        assertThat(grayResult.provider()).isEqualTo("onnx+llm");
+        assertThat(llmCalls.get()).isEqualTo(1);
+
+        // 3. Primary below nluMinScore (0.28) -> LLM must NOT be called
+        NluClassifier lowPrimary = new NluClassifier() {
+            @Override public Recognition classify(String p, String t, Library l, long rev) {
+                return new Recognition(null, 0.28, Set.of(), List.of(),
+                        List.of(new Candidate("negociar_divida", 0.28)), "onnx", rev);
+            }
+            @Override public String providerName() { return "onnx"; }
+        };
+        var hybridLow = new HybridLlmNluClassifier(lowPrimary, stubLlm, props, mapper);
+        var lowResult = hybridLow.classify("p1", "São José dos Pinhais", library, 2);
+        assertThat(lowResult.intent()).isNull();
+        assertThat(llmCalls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void generativeNodeInterpolatesVariablesAndResolvesViaLlm() {
+        var startData = new LinkedHashMap<String, Object>();
+        startData.put("isStart", true);
+        startData.put("waitForUserInput", false);
+        startData.put("conditionType", "boolean");
+        startData.put("conditionValue", "true");
+        startData.put("generative", true);
+        startData.put("text", "Cumprimente $cliente e pergunte como ajudar na cobrança.");
+        var startNode = Map.<String, Object>of(
+                "id", "start",
+                "type", "text",
+                "position", Map.of("x", 0, "y", 0),
+                "data", startData
+        );
+        var canvas = Map.<String, Object>of(
+                "schemaVersion", 1,
+                "viewport", Map.of("x", 0, "y", 0, "zoom", 1),
+                "variables", Map.of("cliente", "Rafael"),
+                "nodes", List.of(startNode),
+                "edges", List.of()
+        );
+
+        var compilation = LocalRuntime.compile(canvas);
+        assertThat(compilation.valid()).isTrue();
+        var raw = LocalRuntime.start(compilation.graph(), Map.of());
+        assertThat(raw.outputs()).hasSize(1);
+        assertThat(raw.outputs().getFirst().generative()).isTrue();
+        assertThat(raw.outputs().getFirst().text()).contains("Rafael");
+
+        var capturedUserPrompt = new StringBuilder();
+        LlmClient stubLlm = new LlmClient() {
+            @Override public boolean isConfigured() { return true; }
+            @Override public Optional<String> complete(String system, String user, double temperature, int maxTokens) {
+                capturedUserPrompt.append(user);
+                return Optional.of("Olá Rafael! Como posso te ajudar com sua cobrança hoje?");
+            }
+        };
+        var service = new GenerativeResponseService(stubLlm);
+        var resolved = service.resolve(raw, "oi");
+        assertThat(resolved.outputs().getFirst().text())
+                .isEqualTo("Olá Rafael! Como posso te ajudar com sua cobrança hoje?");
+        assertThat(capturedUserPrompt.toString()).contains("Cumprimente Rafael");
+    }
+}

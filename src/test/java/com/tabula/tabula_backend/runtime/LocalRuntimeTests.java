@@ -141,8 +141,8 @@ class LocalRuntimeTests {
         invalid(canvas(List.of(a), List.of(edge("e", "a", "missing", false))), "EDGE_NODE_NOT_FOUND");
         var invalidCondition = start("x", "question"); data(invalidCondition).put("conditionValue", "maybe");
         invalid(canvas(List.of(invalidCondition), List.of()), "INVALID_BOOLEAN_CONDITION");
-        var generative = start("x", "question"); data(generative).put("generative", true);
-        invalid(canvas(List.of(generative), List.of()), "UNSUPPORTED_GENERATIVE");
+        var generative = start("x", "question"); data(generative).put("generative", "sim");
+        invalid(canvas(List.of(generative), List.of()), "INVALID_GENERATIVE");
         var open = start("x", "question"); data(open).put("isOpen", "sim");
         invalid(canvas(List.of(open), List.of()), "INVALID_OPEN_NODE");
         invalid(canvas(List.of(node("x", "unknown", 0, 0, "boolean", "true")), List.of()), "UNSUPPORTED_NODE_TYPE");

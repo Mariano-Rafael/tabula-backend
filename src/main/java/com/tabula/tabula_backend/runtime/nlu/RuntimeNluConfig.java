@@ -1,10 +1,13 @@
 package com.tabula.tabula_backend.runtime.nlu;
 
+import com.tabula.tabula_backend.runtime.llm.LlmClient;
+import com.tabula.tabula_backend.runtime.llm.LlmProperties;
 import java.nio.file.Path;
 import java.util.Locale;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import tools.jackson.databind.ObjectMapper;
 
 @Configuration
 public class RuntimeNluConfig {
@@ -19,15 +22,18 @@ public class RuntimeNluConfig {
             @Value("${app.runtime.nlu.onnx.threshold:0.80}") double onnxThreshold,
             @Value("${app.runtime.nlu.onnx.min-margin:0.05}") double onnxMinMargin,
             @Value("${app.runtime.nlu.lexical.threshold:0.35}") double lexicalThreshold,
-            @Value("${app.runtime.nlu.lexical.min-margin:0.05}") double lexicalMinMargin
+            @Value("${app.runtime.nlu.lexical.min-margin:0.05}") double lexicalMinMargin,
+            LlmClient llmClient,
+            LlmProperties llmProperties,
+            ObjectMapper objectMapper
     ) {
         String normalized = provider == null ? "onnx" : provider.strip().toLowerCase(Locale.ROOT);
+        NluClassifier primary;
         if ("lexical".equals(normalized)) {
-            return new LexicalNluClassifier(lexicalThreshold, lexicalMinMargin);
-        }
-        if ("onnx".equals(normalized)) {
+            primary = new LexicalNluClassifier(lexicalThreshold, lexicalMinMargin);
+        } else if ("onnx".equals(normalized)) {
             Path dir = Path.of(modelDir);
-            return new OnnxEmbeddingNluClassifier(
+            primary = new OnnxEmbeddingNluClassifier(
                     dir.resolve(modelFile),
                     dir.resolve(tokenizerFile),
                     queryPrefix,
@@ -35,7 +41,9 @@ public class RuntimeNluConfig {
                     onnxThreshold,
                     onnxMinMargin
             );
+        } else {
+            throw new IllegalArgumentException("Provedor NLU desconhecido: " + provider);
         }
-        throw new IllegalArgumentException("Provedor NLU desconhecido: " + provider);
+        return new HybridLlmNluClassifier(primary, llmClient, llmProperties, objectMapper);
     }
 }

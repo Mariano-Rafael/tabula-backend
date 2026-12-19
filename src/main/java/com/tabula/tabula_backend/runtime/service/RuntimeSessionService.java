@@ -9,6 +9,7 @@ import com.tabula.tabula_backend.identity.model.AccountPrincipal;
 import com.tabula.tabula_backend.portfolio.service.PortfolioService;
 import com.tabula.tabula_backend.runtime.LocalRuntime;
 import com.tabula.tabula_backend.runtime.LocalRuntime.Result;
+import com.tabula.tabula_backend.runtime.llm.GenerativeResponseService;
 import com.tabula.tabula_backend.runtime.nlu.LexicalNluClassifier;
 import com.tabula.tabula_backend.runtime.nlu.NluClassifier;
 import com.tabula.tabula_backend.runtime.nlu.NluClassifier.Recognition;
@@ -40,18 +41,27 @@ public class RuntimeSessionService {
     private final ObjectMapper json;
     private final ProjectNluService nluLibraries;
     private final NluClassifier nluClassifier;
+    private final GenerativeResponseService generativeResponses;
 
     public RuntimeSessionService(JdbcTemplate sql, PlatformTransactionManager manager, PortfolioService portfolios,
                                  SavedCanvasPreparationService preparation, EditorVersionService versions,
                                  RuntimeDocumentStore documents, FlowJsonCodec codec, ObjectMapper json) {
-        this(sql, manager, portfolios, preparation, versions, documents, codec, json, null, new LexicalNluClassifier(0.35, 0.05));
+        this(sql, manager, portfolios, preparation, versions, documents, codec, json, null, new LexicalNluClassifier(0.35, 0.05), null);
+    }
+
+    public RuntimeSessionService(JdbcTemplate sql, PlatformTransactionManager manager, PortfolioService portfolios,
+                                 SavedCanvasPreparationService preparation, EditorVersionService versions,
+                                 RuntimeDocumentStore documents, FlowJsonCodec codec, ObjectMapper json,
+                                 ProjectNluService nluLibraries, NluClassifier nluClassifier) {
+        this(sql, manager, portfolios, preparation, versions, documents, codec, json, nluLibraries, nluClassifier, null);
     }
 
     @Autowired
     public RuntimeSessionService(JdbcTemplate sql, PlatformTransactionManager manager, PortfolioService portfolios,
                                  SavedCanvasPreparationService preparation, EditorVersionService versions,
                                  RuntimeDocumentStore documents, FlowJsonCodec codec, ObjectMapper json,
-                                 ProjectNluService nluLibraries, NluClassifier nluClassifier) {
+                                 ProjectNluService nluLibraries, NluClassifier nluClassifier,
+                                 GenerativeResponseService generativeResponses) {
         this.sql = sql; this.tx = new TransactionTemplate(manager);
         // MySQL's default REPEATABLE READ may establish a stale snapshot before the
         // portfolio lock is acquired, hiding a concurrently committed idempotency key.
@@ -61,6 +71,7 @@ public class RuntimeSessionService {
         this.preparation = preparation; this.versions = versions; this.documents = documents; this.codec = codec; this.json = json;
         this.nluLibraries = nluLibraries;
         this.nluClassifier = nluClassifier == null ? new LexicalNluClassifier(0.35, 0.05) : nluClassifier;
+        this.generativeResponses = generativeResponses;
     }
 
     public enum SessionStatus { OPEN, CLOSED }
@@ -130,9 +141,10 @@ public class RuntimeSessionService {
         var prior = findOpen(project, actor.id(), key);
         if (prior.isPresent()) return openReplay(prior.get(), requestHash);
         var prepared = preparation.prepare(actor, project, flow, version, revision, canvas);
+        var initialResult = generativeResponses == null ? prepared.initial() : generativeResponses.resolve(prepared.initial(), null);
         String id = UUID.randomUUID().toString(), snapshotId = UUID.randomUUID().toString(), eventId = UUID.randomUUID().toString();
         String snapshot = prepared.rawCanvas();
-        String event = json.writeValueAsString(new Event(hash(snapshot), 1, null, prepared.initial()));
+        String event = json.writeValueAsString(new Event(hash(snapshot), 1, null, initialResult));
         checkEventSize(event);
         documents.insert(snapshotId, prepared.portfolioId(), id, snapshot);
         documents.insert(eventId, prepared.portfolioId(), id, event);
@@ -148,7 +160,7 @@ public class RuntimeSessionService {
                         id, project, prepared.portfolioId(), flow, version, revision, prepared.checksum(), actor.id(), key, requestHash, snapshotId, hash(snapshot));
                 sql.update("INSERT INTO runtime_session_events(session_id,revision,key_hash,request_hash,document_id,document_hash) VALUES (?,1,?,?,?,?)",
                         id, hash("open:" + key), requestHash, eventId, hash(event));
-                return view(session(id, false), 1, prepared.initial());
+                return view(session(id, false), 1, initialResult);
             });
         } catch (DuplicateKeyException ex) {
             return findOpen(project, actor.id(), key).map(s -> openReplay(s, requestHash)).orElseThrow(() -> ex);
@@ -198,7 +210,8 @@ public class RuntimeSessionService {
                 entityValues.putIfAbsent(matched.entity(), matched.value());
             }
             var input = new LocalRuntime.Input(text, effective.intent(), effective.entities(), entityValues);
-            var result = LocalRuntime.resume(compilation.graph(), previous.result().state(), input);
+            var rawResult = LocalRuntime.resume(compilation.graph(), previous.result().state(), input);
+            var result = generativeResponses == null ? rawResult : generativeResponses.resolve(rawResult, text);
             long next = s.revision() + 1;
             String data = json.writeValueAsString(new Event(s.snapshotHash(), next, text, result, effective));
             checkEventSize(data);

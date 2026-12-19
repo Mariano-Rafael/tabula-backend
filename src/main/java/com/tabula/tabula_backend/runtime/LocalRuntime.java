@@ -27,7 +27,11 @@ public final class LocalRuntime {
 
     public enum Mode { WAITING, FINISHED, DIAGNOSTIC }
     public record Diagnostic(String code, String elementId) {}
-    public record Output(String nodeId, String text) {}
+    public record Output(String nodeId, String text, boolean generative) {
+        public Output(String nodeId, String text) {
+            this(nodeId, text, false);
+        }
+    }
     public record Option(String id, String label) {}
     public record State(String currentNodeId, Mode mode, Map<String, Object> context) {
         public State {
@@ -86,7 +90,7 @@ public final class LocalRuntime {
     private record Edge(String target, String sourceHandle, boolean fallback) {}
     private record Position(double x, double y) {}
     private record NodeOption(String id, String label, String response) {}
-    private record Node(String id, boolean isOptions, boolean isOpen, Behavior behavior, String text, Condition condition, Map<String, Object> assignments,
+    private record Node(String id, boolean isOptions, boolean isOpen, boolean isGenerative, Behavior behavior, String text, Condition condition, Map<String, Object> assignments,
                         Position absolute, List<Edge> children, List<NodeOption> options) {
         List<Option> publicOptions() {
             if (!isOptions || options.isEmpty()) return List.of();
@@ -123,7 +127,7 @@ public final class LocalRuntime {
             var item = object(value, "INVALID_NODE", null);
             String id = id(item.get("id"), "INVALID_NODE_ID", null);
             String type = item.get("type") instanceof String s ? s : "";
-            if (!Set.of("group", "text", "standard", "question", "options").contains(type)) throw invalid("UNSUPPORTED_NODE_TYPE", id);
+            if (!Set.of("group", "text", "standard", "question", "options", "generative").contains(type)) throw invalid("UNSUPPORTED_NODE_TYPE", id);
             var data = object(item.get("data"), "INVALID_NODE_DATA", id);
             var position = object(item.get("position"), "INVALID_POSITION", id);
             double x = coordinate(position.get("x"), id), y = coordinate(position.get("y"), id);
@@ -184,7 +188,8 @@ public final class LocalRuntime {
             }
             if (d.data().containsKey("isOpen") && !(d.data().get("isOpen") instanceof Boolean)) throw invalid("INVALID_OPEN_NODE", d.id());
             boolean isOpen = Boolean.TRUE.equals(d.data().get("isOpen"));
-            if (d.data().containsKey("generative") && !Boolean.FALSE.equals(d.data().get("generative"))) throw invalid("UNSUPPORTED_GENERATIVE", d.id());
+            if (d.data().containsKey("generative") && !(d.data().get("generative") instanceof Boolean)) throw invalid("INVALID_GENERATIVE", d.id());
+            boolean isGenerative = Boolean.TRUE.equals(d.data().get("generative")) || "generative".equals(d.type());
             if (d.data().containsKey("original") || d.data().containsKey("condition") || d.data().containsKey("conditions")) throw invalid("UNSUPPORTED_NODE_SEMANTICS", d.id());
             List<NodeOption> parsedOptions = parseOutputs(d);
             if (d.data().get("text") != null && !(d.data().get("text") instanceof String)) throw invalid("INVALID_RESPONSE", d.id());
@@ -206,7 +211,7 @@ public final class LocalRuntime {
             boolean noCondition = rawConditionValue == null || (rawConditionValue instanceof String s && s.isBlank());
             Condition condition = fallbackOnly || ((optionOnly || isOpen) && noCondition) ? null : condition(d);
             Behavior behavior = behavior(d);
-            nodes.put(d.id(), new Node(d.id(), "options".equals(d.type()), isOpen, behavior, text, condition, assignments(d), positions.get(d.id()), List.copyOf(children), parsedOptions));
+            nodes.put(d.id(), new Node(d.id(), "options".equals(d.type()), isOpen, isGenerative, behavior, text, condition, assignments(d), positions.get(d.id()), List.copyOf(children), parsedOptions));
         }
         if (start == null) throw invalid("START_NODE_REQUIRED", null);
         var openNodes = nodes.values().stream()
@@ -472,7 +477,7 @@ public final class LocalRuntime {
             for (var entry : node.assignments().entrySet()) {
                 context.put(entry.getKey(), resolveAssignment(entry.getValue(), context, input.entityValues()));
             }
-            if (!node.text().isEmpty()) outputs.add(new Output(id, interpolate(node.text(), context, input.entityValues())));
+            if (!node.text().isEmpty()) outputs.add(new Output(id, interpolate(node.text(), context, input.entityValues()), node.isGenerative()));
             if (node.behavior() == Behavior.WAIT) return new Result(new State(id, Mode.WAITING, context), outputs, visited, List.of(), node.publicOptions());
             if (node.children().isEmpty()) return new Result(new State(id, Mode.FINISHED, context), outputs, visited, List.of(), List.of());
             String next = choose(node, graph, input, context);
