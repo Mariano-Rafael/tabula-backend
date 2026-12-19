@@ -9,7 +9,7 @@ public class LlmProperties {
     private boolean enabled = false;
     private String baseUrl = "https://api.groq.com/openai/v1";
     private String apiKey = "";
-    private String model = "llama-3.1-8b-instant";
+    private String model = "openai/gpt-oss-20b";
     private int timeoutSeconds = 15;
     private boolean nluFallbackEnabled = true;
     private double nluMinScore = 0.45;

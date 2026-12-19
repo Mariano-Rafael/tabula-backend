@@ -40,7 +40,7 @@ public class GenerativeResponseService {
                 continue;
             }
             String userPrompt = buildPrompt(output.text(), userText, context);
-            Optional<String> generated = llm.complete(SYSTEM_PROMPT, userPrompt, 0.4, 320);
+            Optional<String> generated = llm.complete(SYSTEM_PROMPT, userPrompt, 0.4, 1024);
             resolved.add(new LocalRuntime.Output(output.nodeId(), generated.orElse(output.text()), true));
         }
         return new LocalRuntime.Result(

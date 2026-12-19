@@ -56,7 +56,7 @@ public class HybridLlmNluClassifier implements NluClassifier {
         }
 
         String userPrompt = buildPrompt(text, shortlisted);
-        Optional<String> raw = llm.complete(SYSTEM_PROMPT, userPrompt, 0.0, 96);
+        Optional<String> raw = llm.complete(SYSTEM_PROMPT, userPrompt, 0.0, 512);
         if (raw.isEmpty()) {
             return base;
         }

@@ -69,14 +69,22 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
             }
 
             JsonNode root = mapper.readTree(response.body());
-            JsonNode content = root.path("choices").path(0).path("message").path("content");
+            JsonNode choice = root.path("choices").path(0);
+            JsonNode content = choice.path("message").path("content");
             if (content.isMissingNode() || content.isNull()) {
+                log.warn("LLM returned empty content (finish_reason={}, model={})",
+                        choice.path("finish_reason").asString("unknown"), properties.getModel());
                 return Optional.empty();
             }
             String text = content.asString("").strip();
             // Strip optional <think>...</think> blocks from reasoning models (e.g. Qwen3).
             text = text.replaceAll("(?s)<think>.*?</think>", "").strip();
-            return text.isBlank() ? Optional.empty() : Optional.of(text);
+            if (text.isBlank()) {
+                log.warn("LLM returned blank content after stripping think tags (finish_reason={}, model={})",
+                        choice.path("finish_reason").asString("unknown"), properties.getModel());
+                return Optional.empty();
+            }
+            return Optional.of(text);
         } catch (Exception ex) {
             log.warn("LLM request error (model={}): {}", properties.getModel(), ex.getMessage());
             return Optional.empty();
