@@ -1,5 +1,6 @@
 package com.tabula.tabula_backend.runtime.llm;
 
+import com.tabula.tabula_backend.flow.dto.ProjectAiSettingsDtos;
 import com.tabula.tabula_backend.runtime.LocalRuntime;
 import java.util.ArrayList;
 import java.util.List;
@@ -28,6 +29,10 @@ public class GenerativeResponseService {
     }
 
     public LocalRuntime.Result resolve(LocalRuntime.Result result, String userText) {
+        return resolve(result, userText, null);
+    }
+
+    public LocalRuntime.Result resolve(LocalRuntime.Result result, String userText, ProjectAiSettingsDtos.Settings projectSettings) {
         if (result == null || result.outputs().isEmpty() || !llm.isConfigured()) {
             return result;
         }
@@ -35,6 +40,7 @@ public class GenerativeResponseService {
         if (!hasGenerative) {
             return result;
         }
+        String systemPrompt = buildSystemPrompt(projectSettings);
         List<LocalRuntime.Output> resolved = new ArrayList<>(result.outputs().size());
         Map<String, Object> context = result.state().context();
         for (LocalRuntime.Output output : result.outputs()) {
@@ -43,9 +49,9 @@ public class GenerativeResponseService {
                 continue;
             }
             String userPrompt = buildPrompt(output.text(), userText, context);
-            double temperature = resolveTemperature(output.generativeLevel());
-            int maxTokens = resolveMaxTokens(output.generativeMaxTokens());
-            Optional<String> generated = llm.complete(SYSTEM_PROMPT, userPrompt, temperature, maxTokens);
+            double temperature = resolveTemperature(output.generativeLevel(), projectSettings);
+            int maxTokens = resolveMaxTokens(output.generativeMaxTokens(), projectSettings);
+            Optional<String> generated = llm.complete(systemPrompt, userPrompt, temperature, maxTokens);
             resolved.add(new LocalRuntime.Output(output.nodeId(), generated.orElse(output.text()), true, output.generativeMaxTokens(), output.generativeLevel()));
         }
         return new LocalRuntime.Result(
@@ -57,15 +63,28 @@ public class GenerativeResponseService {
         );
     }
 
-    private static double resolveTemperature(String level) {
+    private static String buildSystemPrompt(ProjectAiSettingsDtos.Settings projectSettings) {
+        if (projectSettings == null || projectSettings.systemPrompt() == null || projectSettings.systemPrompt().isBlank()) {
+            return SYSTEM_PROMPT;
+        }
+        return SYSTEM_PROMPT + "\nInstruções globais e tom de voz do projeto:\n" + projectSettings.systemPrompt().strip() + "\n";
+    }
+
+    private static double resolveTemperature(String level, ProjectAiSettingsDtos.Settings projectSettings) {
         if ("precise".equalsIgnoreCase(level)) return 0.15;
         if ("creative".equalsIgnoreCase(level)) return 0.8;
+        if ("balanced".equalsIgnoreCase(level)) return 0.4;
+        if (projectSettings != null && projectSettings.defaultTemperature() != null) {
+            return Math.max(0.0, Math.min(1.0, projectSettings.defaultTemperature()));
+        }
         return 0.4;
     }
 
-    private static int resolveMaxTokens(Integer configured) {
-        if (configured == null) return 1024;
-        return Math.max(64, Math.min(4096, configured));
+    private static int resolveMaxTokens(Integer configured, ProjectAiSettingsDtos.Settings projectSettings) {
+        int base = configured != null
+                ? configured
+                : (projectSettings != null && projectSettings.defaultMaxTokens() != null ? projectSettings.defaultMaxTokens() : 1024);
+        return Math.max(64, Math.min(4096, base));
     }
 
     private static String buildPrompt(String instruction, String userText, Map<String, Object> context) {

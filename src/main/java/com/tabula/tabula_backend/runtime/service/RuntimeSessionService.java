@@ -1,9 +1,11 @@
 package com.tabula.tabula_backend.runtime.service;
 
 import com.tabula.tabula_backend.flow.dto.FlowDtos.FlowType;
+import com.tabula.tabula_backend.flow.dto.ProjectAiSettingsDtos;
 import com.tabula.tabula_backend.flow.dto.ProjectNluDtos;
 import com.tabula.tabula_backend.flow.service.EditorVersionService;
 import com.tabula.tabula_backend.flow.service.FlowJsonCodec;
+import com.tabula.tabula_backend.flow.service.ProjectAiSettingsService;
 import com.tabula.tabula_backend.flow.service.ProjectNluService;
 import com.tabula.tabula_backend.identity.model.AccountPrincipal;
 import com.tabula.tabula_backend.portfolio.service.PortfolioService;
@@ -44,6 +46,7 @@ public class RuntimeSessionService {
     private final NluClassifier nluClassifier;
     private final GenerativeResponseService generativeResponses;
     private final WebhookExecutor webhookExecutor;
+    private final ProjectAiSettingsService aiSettings;
 
     public RuntimeSessionService(JdbcTemplate sql, PlatformTransactionManager manager, PortfolioService portfolios,
                                  SavedCanvasPreparationService preparation, EditorVersionService versions,
@@ -66,12 +69,21 @@ public class RuntimeSessionService {
         this(sql, manager, portfolios, preparation, versions, documents, codec, json, nluLibraries, nluClassifier, generativeResponses, null);
     }
 
-    @Autowired
     public RuntimeSessionService(JdbcTemplate sql, PlatformTransactionManager manager, PortfolioService portfolios,
                                  SavedCanvasPreparationService preparation, EditorVersionService versions,
                                  RuntimeDocumentStore documents, FlowJsonCodec codec, ObjectMapper json,
                                  ProjectNluService nluLibraries, NluClassifier nluClassifier,
                                  GenerativeResponseService generativeResponses, WebhookExecutor webhookExecutor) {
+        this(sql, manager, portfolios, preparation, versions, documents, codec, json, nluLibraries, nluClassifier, generativeResponses, webhookExecutor, null);
+    }
+
+    @Autowired
+    public RuntimeSessionService(JdbcTemplate sql, PlatformTransactionManager manager, PortfolioService portfolios,
+                                 SavedCanvasPreparationService preparation, EditorVersionService versions,
+                                 RuntimeDocumentStore documents, FlowJsonCodec codec, ObjectMapper json,
+                                 ProjectNluService nluLibraries, NluClassifier nluClassifier,
+                                 GenerativeResponseService generativeResponses, WebhookExecutor webhookExecutor,
+                                 ProjectAiSettingsService aiSettings) {
         this.sql = sql; this.tx = new TransactionTemplate(manager);
         // MySQL's default REPEATABLE READ may establish a stale snapshot before the
         // portfolio lock is acquired, hiding a concurrently committed idempotency key.
@@ -83,6 +95,7 @@ public class RuntimeSessionService {
         this.nluClassifier = nluClassifier == null ? new LexicalNluClassifier(0.35, 0.05) : nluClassifier;
         this.generativeResponses = generativeResponses;
         this.webhookExecutor = webhookExecutor;
+        this.aiSettings = aiSettings;
     }
 
     public enum SessionStatus { OPEN, CLOSED }
@@ -165,7 +178,8 @@ public class RuntimeSessionService {
         var prior = findOpen(project, actor.id(), key);
         if (prior.isPresent()) return openReplay(prior.get(), requestHash);
         var prepared = preparation.prepare(actor, project, flow, version, revision, canvas);
-        var initialResult = generativeResponses == null ? prepared.initial() : generativeResponses.resolve(prepared.initial(), null);
+        var projectSettings = aiSettings == null ? ProjectAiSettingsDtos.Settings.defaults() : aiSettings.readInternal(project);
+        var initialResult = generativeResponses == null ? prepared.initial() : generativeResponses.resolve(prepared.initial(), null, projectSettings);
         String id = UUID.randomUUID().toString(), snapshotId = UUID.randomUUID().toString(), eventId = UUID.randomUUID().toString();
         String snapshot = prepared.rawCanvas();
         String event = json.writeValueAsString(new Event(hash(snapshot), 1, null, initialResult));
@@ -235,7 +249,8 @@ public class RuntimeSessionService {
             }
             var input = new LocalRuntime.Input(text, effective.intent(), effective.entities(), entityValues);
             var rawResult = LocalRuntime.resume(compilation.graph(), previous.result().state(), input, webhookExecutor);
-            var result = generativeResponses == null ? rawResult : generativeResponses.resolve(rawResult, text);
+            var projectSettings = aiSettings == null ? ProjectAiSettingsDtos.Settings.defaults() : aiSettings.readInternal(s.project());
+            var result = generativeResponses == null ? rawResult : generativeResponses.resolve(rawResult, text, projectSettings);
             long next = s.revision() + 1;
             String data = json.writeValueAsString(new Event(s.snapshotHash(), next, text, result, effective));
             checkEventSize(data);
@@ -254,7 +269,12 @@ public class RuntimeSessionService {
                 ? new ProjectNluDtos.Stored(0, new ProjectNluDtos.Library(List.of(), List.of()))
                 : nluLibraries.read(actor, projectId);
         try {
-            return nluClassifier.classify(projectId, text, stored.library(), stored.revision());
+            Recognition rec = nluClassifier.classify(projectId, text, stored.library(), stored.revision());
+            if (aiSettings != null) {
+                var settings = aiSettings.readInternal(projectId);
+                rec = ProjectAiSettingsService.applyConfidenceThreshold(rec, settings.nluMinConfidence());
+            }
+            return rec;
         } catch (NluUnavailableException ex) {
             throw new RuntimePreparationException(HttpStatus.SERVICE_UNAVAILABLE, "RUNTIME_NLU_UNAVAILABLE",
                     "Classificador NLU indisponível; tente novamente.", List.of());

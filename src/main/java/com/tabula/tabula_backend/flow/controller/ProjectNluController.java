@@ -1,6 +1,7 @@
 package com.tabula.tabula_backend.flow.controller;
 
 import com.tabula.tabula_backend.flow.dto.ProjectNluDtos.*;
+import com.tabula.tabula_backend.flow.service.ProjectAiSettingsService;
 import com.tabula.tabula_backend.flow.service.ProjectNluService;
 import com.tabula.tabula_backend.identity.model.AccountPrincipal;
 import com.tabula.tabula_backend.runtime.nlu.NluClassifier;
@@ -20,15 +21,17 @@ import org.springframework.web.server.ResponseStatusException;
 public class ProjectNluController {
     private final ProjectNluService service;
     private final NluClassifier classifier;
+    private final ProjectAiSettingsService aiSettings;
 
     public ProjectNluController(ProjectNluService service) {
-        this(service, null);
+        this(service, null, null);
     }
 
     @Autowired
-    public ProjectNluController(ProjectNluService service, NluClassifier classifier) {
+    public ProjectNluController(ProjectNluService service, NluClassifier classifier, ProjectAiSettingsService aiSettings) {
         this.service = service;
         this.classifier = classifier;
+        this.aiSettings = aiSettings;
     }
 
     @GetMapping
@@ -51,6 +54,10 @@ public class ProjectNluController {
         Stored stored = service.read(actor, id.toString());
         try {
             NluClassifier.Recognition rec = classifier.classify(id.toString(), request.text().strip(), stored.library(), stored.revision());
+            if (aiSettings != null) {
+                var settings = aiSettings.readInternal(id.toString());
+                rec = ProjectAiSettingsService.applyConfidenceThreshold(rec, settings.nluMinConfidence());
+            }
             var topCandidates = rec.candidates().stream()
                     .limit(3)
                     .map(c -> new TestCandidate(c.intent(), c.score()))

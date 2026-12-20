@@ -1,7 +1,9 @@
 package com.tabula.tabula_backend.runtime;
 
+import com.tabula.tabula_backend.flow.dto.ProjectAiSettingsDtos;
 import com.tabula.tabula_backend.flow.dto.ProjectNluDtos.Intent;
 import com.tabula.tabula_backend.flow.dto.ProjectNluDtos.Library;
+import com.tabula.tabula_backend.flow.service.ProjectAiSettingsService;
 import com.tabula.tabula_backend.runtime.llm.GenerativeResponseService;
 import com.tabula.tabula_backend.runtime.llm.LlmClient;
 import com.tabula.tabula_backend.runtime.llm.LlmProperties;
@@ -136,5 +138,42 @@ class HybridLlmRuntimeTests {
         assertThat(capturedUserPrompt.toString()).contains("Cumprimente Rafael");
         assertThat(capturedTemp[0]).isEqualTo(0.8);
         assertThat(capturedMaxTokens[0]).isEqualTo(256);
+    }
+
+    @Test
+    void projectAiSettingsApplySystemPromptDefaultsAndConfidenceThreshold() {
+        var capturedSystem = new StringBuilder();
+        var capturedTemp = new double[1];
+        var capturedTokens = new int[1];
+        LlmClient stubLlm = new LlmClient() {
+            @Override public boolean isConfigured() { return true; }
+            @Override public Optional<String> complete(String system, String user, double temperature, int maxTokens) {
+                capturedSystem.append(system);
+                capturedTemp[0] = temperature;
+                capturedTokens[0] = maxTokens;
+                return Optional.of("Resposta com tom global.");
+            }
+        };
+        var raw = new LocalRuntime.Result(
+                new LocalRuntime.State("n1", LocalRuntime.Mode.FINISHED, Map.of()),
+                List.of(new LocalRuntime.Output("n1", "Explique o boleto.", true)),
+                List.of("n1"),
+                List.of()
+        );
+        var projectSettings = new ProjectAiSettingsDtos.Settings("Fale sempre de forma cordial e breve.", 0.70, 0.25, 384);
+        var resolved = new GenerativeResponseService(stubLlm).resolve(raw, "oi", projectSettings);
+        assertThat(resolved.outputs().getFirst().text()).isEqualTo("Resposta com tom global.");
+        assertThat(capturedSystem.toString()).contains("Fale sempre de forma cordial e breve.");
+        assertThat(capturedTemp[0]).isEqualTo(0.25);
+        assertThat(capturedTokens[0]).isEqualTo(384);
+
+        var rec = new NluClassifier.Recognition(
+                null, 0.71, Set.of(), List.of(),
+                List.of(new NluClassifier.Candidate("alega_pagamento", 0.71)), "onnx", 1
+        );
+        var lowered = ProjectAiSettingsService.applyConfidenceThreshold(rec, 0.70);
+        assertThat(lowered.intent()).isEqualTo("alega_pagamento");
+        var raised = ProjectAiSettingsService.applyConfidenceThreshold(lowered, 0.85);
+        assertThat(raised.intent()).isNull();
     }
 }
