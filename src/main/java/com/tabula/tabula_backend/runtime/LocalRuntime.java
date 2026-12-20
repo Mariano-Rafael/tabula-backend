@@ -18,6 +18,7 @@ public final class LocalRuntime {
     private static final int MAX_EDGES = 20000;
     private static final int MAX_PARENT_DEPTH = 64;
     private static final int MAX_STEPS = 500;
+    private static final int MAX_WEBHOOKS_PER_TURN = 5;
     private static final String DEFAULT_HANDLE = "__tabula_default_output__";
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_]{1,128}");
     private static final Pattern VAR_TOKEN = Pattern.compile("\\$([A-Za-z_][A-Za-z0-9_]{0,127})");
@@ -638,6 +639,7 @@ public final class LocalRuntime {
         var outputs = new ArrayList<Output>(initialOutputs);
         var visited = new ArrayList<String>();
         String id = first;
+        int webhookCount = 0;
         for (int step = 0; step < MAX_STEPS; step++) {
             Node node = graph.nodes.get(id);
             visited.add(id);
@@ -645,6 +647,9 @@ public final class LocalRuntime {
                 context.put(entry.getKey(), resolveAssignment(entry.getValue(), context, input.entityValues()));
             }
             if (node.webhook() != null) {
+                if (++webhookCount > MAX_WEBHOOKS_PER_TURN) {
+                    return failure(new State(id, Mode.DIAGNOSTIC, context), "WEBHOOK_LIMIT_EXCEEDED", id, outputs, visited);
+                }
                 executeWebhook(node.webhook(), context, input.entityValues(), webhookExecutor);
             }
             if (!node.text().isEmpty()) outputs.add(new Output(id, interpolate(node.text(), context, input.entityValues()), node.isGenerative(), node.generativeMaxTokens(), node.generativeLevel()));
@@ -662,12 +667,15 @@ public final class LocalRuntime {
             if (config.statusVar() != null) context.put(config.statusVar(), 0);
             return;
         }
-        String resolvedUrl = interpolate(config.url(), context, entityValues);
+        String resolvedUrl = stripControlChars(interpolate(config.url(), context, entityValues));
         var resolvedHeaders = new LinkedHashMap<String, String>();
         for (var h : config.headers().entrySet()) {
-            resolvedHeaders.put(h.getKey(), interpolate(h.getValue(), context, entityValues));
+            resolvedHeaders.put(stripControlChars(h.getKey()), stripControlChars(interpolate(h.getValue(), context, entityValues)));
         }
-        String resolvedBody = config.body().isEmpty() ? "" : interpolate(config.body(), context, entityValues);
+        String trimmedBody = config.body().strip();
+        boolean jsonBody = trimmedBody.startsWith("{") || trimmedBody.startsWith("[");
+        String resolvedBody = config.body().isEmpty() ? ""
+                : (jsonBody ? interpolateJson(config.body(), context, entityValues) : interpolate(config.body(), context, entityValues));
         WebhookExecutor.Response resp = executor.execute(new WebhookExecutor.Request(config.method(), resolvedUrl, resolvedHeaders, resolvedBody));
         if (config.statusVar() != null) {
             context.put(config.statusVar(), resp.statusCode());
@@ -728,6 +736,73 @@ public final class LocalRuntime {
         var evaluated = ExpressionEvaluator.tryEvaluate(trimmed, context, entityValues);
         if (evaluated.isPresent()) return evaluated.get();
         return interpolate(text, context, entityValues);
+    }
+
+    private static String stripControlChars(String text) {
+        if (text == null) return "";
+        return text.replace("\r", "").replace("\n", "").replace("\0", "");
+    }
+
+    private static String escapeJsonString(String value) {
+        if (value == null) return "";
+        var sb = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '"' -> sb.append("\\\"");
+                case '\\' -> sb.append("\\\\");
+                case '\b' -> sb.append("\\b");
+                case '\f' -> sb.append("\\f");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                default -> {
+                    if (c < 0x20) sb.append(String.format("\\u%04x", (int) c));
+                    else sb.append(c);
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String interpolateJson(String text, Map<String, Object> context, Map<String, String> entityValues) {
+        if (text == null || (text.indexOf('$') < 0 && text.indexOf('@') < 0)) return text;
+        String result = text;
+        if (result.indexOf('$') >= 0 && !context.isEmpty()) {
+            Matcher matcher = VAR_TOKEN.matcher(result);
+            var sb = new StringBuilder();
+            while (matcher.find()) {
+                String key = matcher.group(1);
+                if (context.containsKey(key)) {
+                    Object val = context.get(key);
+                    String safe = val == null ? "" : escapeJsonString(String.valueOf(val));
+                    matcher.appendReplacement(sb, Matcher.quoteReplacement(safe));
+                } else {
+                    matcher.appendReplacement(sb, Matcher.quoteReplacement(matcher.group(0)));
+                }
+            }
+            matcher.appendTail(sb);
+            result = sb.toString();
+        }
+        if (result.indexOf('@') >= 0 && (!entityValues.isEmpty() || !context.isEmpty())) {
+            Matcher matcher = ENTITY_TOKEN.matcher(result);
+            var sb = new StringBuilder();
+            while (matcher.find()) {
+                String key = matcher.group(1);
+                if (entityValues.containsKey(key)) {
+                    matcher.appendReplacement(sb, Matcher.quoteReplacement(escapeJsonString(entityValues.get(key))));
+                } else if (context.containsKey(key)) {
+                    Object val = context.get(key);
+                    String safe = val == null ? "" : escapeJsonString(String.valueOf(val));
+                    matcher.appendReplacement(sb, Matcher.quoteReplacement(safe));
+                } else {
+                    matcher.appendReplacement(sb, Matcher.quoteReplacement(matcher.group(0)));
+                }
+            }
+            matcher.appendTail(sb);
+            result = sb.toString();
+        }
+        return result;
     }
 
     private static String interpolate(String text, Map<String, Object> context, Map<String, String> entityValues) {

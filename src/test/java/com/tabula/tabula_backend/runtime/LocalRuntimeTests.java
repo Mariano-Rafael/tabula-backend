@@ -514,11 +514,51 @@ class LocalRuntimeTests {
                 "http://192.168.1.1/router",
                 "http://169.254.169.254/latest/meta-data/",
                 "http://metadata.google.internal/computeMetadata/v1/",
+                "http://mysql:3306/",
+                "http://mongodb:27017/",
+                "https://user:pass@api.exemplo.com/secret",
                 "file:///etc/passwd"
         )) {
             var res = client.execute(new WebhookExecutor.Request("GET", blockedUrl, Map.of(), ""));
             assertThat(res.statusCode()).as("URL should be blocked: %s", blockedUrl).isZero();
             assertThat(res.error()).as("Error should be present for: %s", blockedUrl).isNotBlank();
         }
+    }
+
+    @Test void webhookEscapesJsonInjectionAndEnforcesPerTurnLimit() {
+        var root = start("root", "text");
+        data(root).put("waitForUserInput", true);
+        var hook = node("hook", "webhook", 200, 0, "boolean", "true");
+        data(hook).put("text", "");
+        data(hook).put("variables", List.of(Map.of("name", "$cpf", "value", "$input", "scope", "context")));
+        data(hook).put("webhook", Map.of(
+                "method", "POST",
+                "url", "https://api.exemplo.com/v1/clientes",
+                "body", "{\"cpf\":\"$cpf\"}"
+        ));
+        var doc = new LinkedHashMap<>(canvas(List.of(root, hook), List.of(edge("e1", "root", "hook", false))));
+        doc.put("variables", Map.of("cpf", ""));
+        var captured = new ArrayList<WebhookExecutor.Request>();
+        WebhookExecutor stub = req -> { captured.add(req); return new WebhookExecutor.Response(200, "{}", null); };
+        var compiled = LocalRuntime.compile(doc);
+        var started = LocalRuntime.start(compiled.graph(), Map.of(), stub);
+        LocalRuntime.resume(compiled.graph(), started.state(), new Input("123\",\"admin\":true,\"x\":\"", null, Set.of()), stub);
+        assertThat(captured).hasSize(1);
+        assertThat(captured.getFirst().body()).isEqualTo("{\"cpf\":\"123\\\",\\\"admin\\\":true,\\\"x\\\":\\\"\"}");
+
+        // Chain of 6 webhooks in a single turn must hit WEBHOOK_LIMIT_EXCEEDED
+        var nodesList = new ArrayList<Map<String, Object>>();
+        var edgesList = new ArrayList<Map<String, Object>>();
+        for (int i = 1; i <= 6; i++) {
+            var w = i == 1 ? start("w1", "webhook") : node("w" + i, "webhook", i * 100, 0, "boolean", "true");
+            data(w).put("text", "");
+            data(w).put("webhook", Map.of("method", "GET", "url", "https://api.exemplo.com/step/" + i));
+            nodesList.add(w);
+            if (i > 1) edgesList.add(edge("ew" + i, "w" + (i - 1), "w" + i, false));
+        }
+        var chainCompiled = LocalRuntime.compile(canvas(nodesList, edgesList));
+        var chainResult = LocalRuntime.start(chainCompiled.graph(), Map.of(), stub);
+        assertThat(chainResult.state().mode()).isEqualTo(Mode.DIAGNOSTIC);
+        assertThat(chainResult.diagnostics()).extracting(Diagnostic::code).containsExactly("WEBHOOK_LIMIT_EXCEEDED");
     }
 }

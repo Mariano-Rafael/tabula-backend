@@ -1,6 +1,8 @@
 package com.tabula.tabula_backend.runtime.webhook;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -29,7 +31,7 @@ public class WebhookHttpClient implements WebhookExecutor {
 
     public WebhookHttpClient() {
         this.http = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(8))
+                .connectTimeout(Duration.ofSeconds(4))
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
     }
@@ -53,6 +55,9 @@ public class WebhookHttpClient implements WebhookExecutor {
         if (!"http".equals(scheme) && !"https".equals(scheme)) {
             return new Response(0, "", "Apenas URLs http:// ou https:// são permitidas.");
         }
+        if (uri.getUserInfo() != null) {
+            return new Response(0, "", "URL com credenciais embutidas não é permitida.");
+        }
         String host = uri.getHost();
         if (host == null || host.isBlank()) {
             return new Response(0, "", "Host inválido na URL.");
@@ -64,7 +69,7 @@ public class WebhookHttpClient implements WebhookExecutor {
 
         try {
             HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
-                    .timeout(Duration.ofSeconds(10))
+                    .timeout(Duration.ofSeconds(6))
                     .header("User-Agent", "Tabula-Webhook/1.0")
                     .header("Accept", "application/json, text/plain;q=0.9, */*;q=0.8");
 
@@ -72,10 +77,10 @@ public class WebhookHttpClient implements WebhookExecutor {
             if (request.headers() != null) {
                 for (Map.Entry<String, String> entry : request.headers().entrySet()) {
                     if (entry.getKey() == null || entry.getValue() == null) continue;
-                    String key = entry.getKey().strip();
+                    String key = sanitizeHeader(entry.getKey()).strip();
                     if (key.isEmpty() || BLOCKED_HEADERS.contains(key.toLowerCase(Locale.ROOT))) continue;
                     if ("content-type".equalsIgnoreCase(key)) hasContentType = true;
-                    builder.header(key, entry.getValue());
+                    builder.header(key, sanitizeHeader(entry.getValue()));
                 }
             }
 
@@ -89,10 +94,8 @@ public class WebhookHttpClient implements WebhookExecutor {
                 builder.method(method, HttpRequest.BodyPublishers.noBody());
             }
 
-            HttpResponse<byte[]> resp = http.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
-            byte[] bytes = resp.body() == null ? new byte[0] : resp.body();
-            int len = Math.min(bytes.length, MAX_RESPONSE_BYTES);
-            String bodyText = new String(bytes, 0, len, StandardCharsets.UTF_8);
+            HttpResponse<InputStream> resp = http.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
+            String bodyText = readBounded(resp.body(), MAX_RESPONSE_BYTES);
             return new Response(resp.statusCode(), bodyText, null);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
@@ -104,9 +107,30 @@ public class WebhookHttpClient implements WebhookExecutor {
         }
     }
 
+    private static String readBounded(InputStream stream, int maxBytes) throws IOException {
+        if (stream == null) return "";
+        try (InputStream in = stream) {
+            var out = new ByteArrayOutputStream(Math.min(4096, maxBytes));
+            byte[] buffer = new byte[8192];
+            int remaining = maxBytes;
+            while (remaining > 0) {
+                int read = in.read(buffer, 0, Math.min(buffer.length, remaining));
+                if (read == -1) break;
+                out.write(buffer, 0, read);
+                remaining -= read;
+            }
+            return out.toString(StandardCharsets.UTF_8);
+        }
+    }
+
+    private static String sanitizeHeader(String value) {
+        return value.replace("\r", "").replace("\n", "").replace("\0", "");
+    }
+
     static boolean isSafePublicHost(String host) {
         String lower = host.toLowerCase(Locale.ROOT);
-        if (lower.equals("localhost") || lower.endsWith(".local") || lower.endsWith(".internal")) {
+        if (lower.equals("localhost") || lower.endsWith(".local") || lower.endsWith(".internal")
+                || !lower.contains(".")) {
             return false;
         }
         try {
@@ -131,17 +155,32 @@ public class WebhookHttpClient implements WebhookExecutor {
         }
         byte[] bytes = addr.getAddress();
         if (bytes.length == 4) {
-            int b0 = bytes[0] & 0xFF;
-            int b1 = bytes[1] & 0xFF;
-            // 100.64.0.0/10 (CGNAT) and 169.254.0.0/16 (Link-local / Cloud Metadata)
-            if (b0 == 100 && b1 >= 64 && b1 <= 127) return true;
-            if (b0 == 169 && b1 == 254) return true;
-            if (b0 == 0) return true;
+            return isPrivateOrSpecialV4(bytes[0] & 0xFF, bytes[1] & 0xFF);
         } else if (bytes.length == 16) {
             // fc00::/7 (Unique Local IPv6)
             int b0 = bytes[0] & 0xFF;
             if ((b0 & 0xFE) == 0xFC) return true;
+            // ::ffff:0:0/96 (IPv4-mapped IPv6)
+            boolean v4Mapped = true;
+            for (int i = 0; i < 10; i++) {
+                if (bytes[i] != 0) { v4Mapped = false; break; }
+            }
+            if (v4Mapped && (bytes[10] & 0xFF) == 0xFF && (bytes[11] & 0xFF) == 0xFF) {
+                return isPrivateOrSpecialV4(bytes[12] & 0xFF, bytes[13] & 0xFF);
+            }
         }
+        return false;
+    }
+
+    private static boolean isPrivateOrSpecialV4(int b0, int b1) {
+        // 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8, 100.64.0.0/10 (CGNAT), 169.254.0.0/16 (Link-local/Metadata),
+        // 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15 (Benchmark), 240.0.0.0/4 (Reserved)
+        if (b0 == 0 || b0 == 10 || b0 == 127 || b0 >= 240) return true;
+        if (b0 == 100 && b1 >= 64 && b1 <= 127) return true;
+        if (b0 == 169 && b1 == 254) return true;
+        if (b0 == 172 && b1 >= 16 && b1 <= 31) return true;
+        if (b0 == 192 && b1 == 168) return true;
+        if (b0 == 198 && (b1 == 18 || b1 == 19)) return true;
         return false;
     }
 }
