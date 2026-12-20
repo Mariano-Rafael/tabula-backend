@@ -501,6 +501,8 @@ public final class LocalRuntime {
             if (entityValues.containsKey(key)) return entityValues.get(key);
             if (context.containsKey(key)) return context.get(key);
         }
+        var evaluated = ExpressionEvaluator.tryEvaluate(trimmed, context, entityValues);
+        if (evaluated.isPresent()) return evaluated.get();
         return interpolate(text, context, entityValues);
     }
 

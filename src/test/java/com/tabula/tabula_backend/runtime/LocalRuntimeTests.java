@@ -392,4 +392,24 @@ class LocalRuntimeTests {
         assertThat(hitGlobalCatchAll.state().currentNodeId()).isEqualTo("openAny");
         assertThat(hitGlobalCatchAll.outputs()).extracting(Output::text).containsExactly("Atendimento geral.");
     }
+
+    @Test void evaluatesSafeJavaScriptExpressionsInVariableAssignments() {
+        var root = start("root", "text");
+        data(root).put("waitForUserInput", false);
+        data(root).put("variables", List.of(
+                Map.of("name", "$tentativas", "value", "$tentativas + 1", "scope", "context"),
+                Map.of("name", "$desconto", "value", "$valor * 0.9", "scope", "context"),
+                Map.of("name", "$nomeUpper", "value", "$nome.toUpperCase()", "scope", "context"),
+                Map.of("name", "$status", "value", "$tentativas >= 3 ? 'alto' : 'normal'", "scope", "context")
+        ));
+        data(root).put("text", "$nomeUpper|$tentativas|$desconto|$status");
+        var doc = new LinkedHashMap<>(canvas(List.of(root), List.of()));
+        doc.put("variables", Map.of("tentativas", "2", "valor", 100, "nome", "rafael", "desconto", "", "nomeUpper", "", "status", ""));
+
+        var compiled = LocalRuntime.compile(doc);
+        assertThat(compiled.valid()).isTrue();
+        var started = LocalRuntime.start(compiled.graph(), Map.of());
+        assertThat(started.outputs()).extracting(Output::text)
+                .containsExactly("RAFAEL|3|90|alto");
+    }
 }
