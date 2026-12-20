@@ -6,6 +6,7 @@ import com.tabula.tabula_backend.flow.dto.ProjectNluDtos;
 import com.tabula.tabula_backend.flow.service.EditorVersionService;
 import com.tabula.tabula_backend.flow.service.FlowJsonCodec;
 import com.tabula.tabula_backend.flow.service.ProjectAiSettingsService;
+import com.tabula.tabula_backend.flow.service.ProjectKnowledgeService;
 import com.tabula.tabula_backend.flow.service.ProjectNluService;
 import com.tabula.tabula_backend.identity.model.AccountPrincipal;
 import com.tabula.tabula_backend.portfolio.service.PortfolioService;
@@ -47,6 +48,7 @@ public class RuntimeSessionService {
     private final GenerativeResponseService generativeResponses;
     private final WebhookExecutor webhookExecutor;
     private final ProjectAiSettingsService aiSettings;
+    private final ProjectKnowledgeService knowledge;
 
     public RuntimeSessionService(JdbcTemplate sql, PlatformTransactionManager manager, PortfolioService portfolios,
                                  SavedCanvasPreparationService preparation, EditorVersionService versions,
@@ -77,13 +79,22 @@ public class RuntimeSessionService {
         this(sql, manager, portfolios, preparation, versions, documents, codec, json, nluLibraries, nluClassifier, generativeResponses, webhookExecutor, null);
     }
 
-    @Autowired
     public RuntimeSessionService(JdbcTemplate sql, PlatformTransactionManager manager, PortfolioService portfolios,
                                  SavedCanvasPreparationService preparation, EditorVersionService versions,
                                  RuntimeDocumentStore documents, FlowJsonCodec codec, ObjectMapper json,
                                  ProjectNluService nluLibraries, NluClassifier nluClassifier,
                                  GenerativeResponseService generativeResponses, WebhookExecutor webhookExecutor,
                                  ProjectAiSettingsService aiSettings) {
+        this(sql, manager, portfolios, preparation, versions, documents, codec, json, nluLibraries, nluClassifier, generativeResponses, webhookExecutor, aiSettings, null);
+    }
+
+    @Autowired
+    public RuntimeSessionService(JdbcTemplate sql, PlatformTransactionManager manager, PortfolioService portfolios,
+                                 SavedCanvasPreparationService preparation, EditorVersionService versions,
+                                 RuntimeDocumentStore documents, FlowJsonCodec codec, ObjectMapper json,
+                                 ProjectNluService nluLibraries, NluClassifier nluClassifier,
+                                 GenerativeResponseService generativeResponses, WebhookExecutor webhookExecutor,
+                                 ProjectAiSettingsService aiSettings, ProjectKnowledgeService knowledge) {
         this.sql = sql; this.tx = new TransactionTemplate(manager);
         // MySQL's default REPEATABLE READ may establish a stale snapshot before the
         // portfolio lock is acquired, hiding a concurrently committed idempotency key.
@@ -96,6 +107,7 @@ public class RuntimeSessionService {
         this.generativeResponses = generativeResponses;
         this.webhookExecutor = webhookExecutor;
         this.aiSettings = aiSettings;
+        this.knowledge = knowledge;
     }
 
     public enum SessionStatus { OPEN, CLOSED }
@@ -179,7 +191,9 @@ public class RuntimeSessionService {
         if (prior.isPresent()) return openReplay(prior.get(), requestHash);
         var prepared = preparation.prepare(actor, project, flow, version, revision, canvas);
         var projectSettings = aiSettings == null ? ProjectAiSettingsDtos.Settings.defaults() : aiSettings.readInternal(project);
-        var initialResult = generativeResponses == null ? prepared.initial() : generativeResponses.resolve(prepared.initial(), null, projectSettings);
+        var initialResult = generativeResponses == null ? prepared.initial()
+                : generativeResponses.resolve(prepared.initial(), null, projectSettings,
+                q -> knowledge == null ? List.of() : knowledge.searchInternal(project, q, 3));
         String id = UUID.randomUUID().toString(), snapshotId = UUID.randomUUID().toString(), eventId = UUID.randomUUID().toString();
         String snapshot = prepared.rawCanvas();
         String event = json.writeValueAsString(new Event(hash(snapshot), 1, null, initialResult));
@@ -250,7 +264,9 @@ public class RuntimeSessionService {
             var input = new LocalRuntime.Input(text, effective.intent(), effective.entities(), entityValues);
             var rawResult = LocalRuntime.resume(compilation.graph(), previous.result().state(), input, webhookExecutor);
             var projectSettings = aiSettings == null ? ProjectAiSettingsDtos.Settings.defaults() : aiSettings.readInternal(s.project());
-            var result = generativeResponses == null ? rawResult : generativeResponses.resolve(rawResult, text, projectSettings);
+            var result = generativeResponses == null ? rawResult
+                    : generativeResponses.resolve(rawResult, text, projectSettings,
+                    q -> knowledge == null ? List.of() : knowledge.searchInternal(s.project(), q, 3));
             long next = s.revision() + 1;
             String data = json.writeValueAsString(new Event(s.snapshotHash(), next, text, result, effective));
             checkEventSize(data);

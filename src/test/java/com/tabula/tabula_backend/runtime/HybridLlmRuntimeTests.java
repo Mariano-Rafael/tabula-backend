@@ -1,9 +1,11 @@
 package com.tabula.tabula_backend.runtime;
 
 import com.tabula.tabula_backend.flow.dto.ProjectAiSettingsDtos;
+import com.tabula.tabula_backend.flow.dto.ProjectKnowledgeDtos.DocumentView;
 import com.tabula.tabula_backend.flow.dto.ProjectNluDtos.Intent;
 import com.tabula.tabula_backend.flow.dto.ProjectNluDtos.Library;
 import com.tabula.tabula_backend.flow.service.ProjectAiSettingsService;
+import com.tabula.tabula_backend.flow.service.ProjectKnowledgeService;
 import com.tabula.tabula_backend.runtime.llm.GenerativeResponseService;
 import com.tabula.tabula_backend.runtime.llm.LlmClient;
 import com.tabula.tabula_backend.runtime.llm.LlmProperties;
@@ -175,5 +177,42 @@ class HybridLlmRuntimeTests {
         assertThat(lowered.intent()).isEqualTo("alega_pagamento");
         var raised = ProjectAiSettingsService.applyConfidenceThreshold(lowered, 0.85);
         assertThat(raised.intent()).isNull();
+    }
+
+    @Test
+    void knowledgeBaseRanksRelevantChunksAndInjectsSnippetsIntoGenerativePrompt() {
+        var docs = List.of(
+                new DocumentView("d1", "p1", "Política de Parcelamento", "Cobrança",
+                        "O cliente pode parcelar faturas atrasadas em até 12 vezes com entrada mínima de 15% via Pix ou boleto.", true, ""),
+                new DocumentView("d2", "p1", "Horário de Atendimento", "Geral",
+                        "Nosso suporte humano atende de segunda a sexta das 8h às 20h.", true, ""),
+                new DocumentView("d3", "p1", "Regra Antiga Desativada", "Cobrança",
+                        "Parcelamento antigo em 24 vezes.", false, "")
+        );
+        var hits = ProjectKnowledgeService.rankDocuments(docs, "em quantas vezes posso parcelar minha fatura?", 3);
+        assertThat(hits).isNotEmpty();
+        assertThat(hits.getFirst().documentId()).isEqualTo("d1");
+        assertThat(hits).extracting(s -> s.documentId()).doesNotContain("d3");
+
+        var capturedUser = new StringBuilder();
+        LlmClient stubLlm = new LlmClient() {
+            @Override public boolean isConfigured() { return true; }
+            @Override public Optional<String> complete(String system, String user, double temperature, int maxTokens) {
+                capturedUser.append(user);
+                return Optional.of("Você pode parcelar em até 12 vezes com entrada de 15%.");
+            }
+        };
+        var raw = new LocalRuntime.Result(
+                new LocalRuntime.State("n1", LocalRuntime.Mode.FINISHED, Map.of()),
+                List.of(new LocalRuntime.Output("n1", "Tire a dúvida do cliente usando as regras da empresa.", true)),
+                List.of("n1"),
+                List.of()
+        );
+        var resolved = new GenerativeResponseService(stubLlm).resolve(
+                raw, "em quantas vezes posso parcelar?", ProjectAiSettingsDtos.Settings.defaults(),
+                q -> ProjectKnowledgeService.rankDocuments(docs, q, 3)
+        );
+        assertThat(resolved.outputs().getFirst().text()).contains("12 vezes");
+        assertThat(capturedUser.toString()).contains("<base_conhecimento>").contains("Política de Parcelamento").contains("15%");
     }
 }
