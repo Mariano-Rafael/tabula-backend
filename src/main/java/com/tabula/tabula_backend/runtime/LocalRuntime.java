@@ -79,12 +79,18 @@ public final class LocalRuntime {
         }
     }
     private enum Behavior { WAIT, ADVANCE }
-    private enum ConditionKind { BOOLEAN, INTENT, ENTITY, REFERENCE, NOT_REFERENCE, COMPARE }
+    private enum ConditionKind { BOOLEAN, INTENT, ENTITY, REFERENCE, NOT_REFERENCE, COMPARE, AND, OR, NOT }
     private enum CompareOp { EQ, NE, GT, GE, LT, LE }
     private enum RhsKind { STRING, BOOLEAN, NUMBER, VARIABLE }
-    private record Condition(ConditionKind kind, String name, CompareOp op, RhsKind rhsKind, String expected) {
+    private record Condition(ConditionKind kind, String name, CompareOp op, RhsKind rhsKind, String expected, List<Condition> children) {
+        Condition(ConditionKind kind, String name, CompareOp op, RhsKind rhsKind, String expected) {
+            this(kind, name, op, rhsKind, expected, List.of());
+        }
         Condition(ConditionKind kind, String name, String expected) {
-            this(kind, name, null, null, expected);
+            this(kind, name, null, null, expected, List.of());
+        }
+        static Condition composite(ConditionKind kind, List<Condition> children) {
+            return new Condition(kind, null, null, null, null, List.copyOf(children));
         }
     }
     private record Edge(String target, String sourceHandle, boolean fallback) {}
@@ -328,44 +334,131 @@ public final class LocalRuntime {
                 if (!NAME.matcher(value).matches()) throw invalid("INVALID_CONDITION_IDENTIFIER", d.id());
                 yield new Condition("intent".equals(type) ? ConditionKind.INTENT : ConditionKind.ENTITY, value, null);
             }
-            case "validation" -> {
-                var comparison = COMPARISON.matcher(value);
-                if (comparison.matches()) {
-                    String lhs = comparison.group(1);
-                    CompareOp op = switch (comparison.group(2)) {
-                        case "==" -> CompareOp.EQ;
-                        case "!=" -> CompareOp.NE;
-                        case ">" -> CompareOp.GT;
-                        case ">=" -> CompareOp.GE;
-                        case "<" -> CompareOp.LT;
-                        case "<=" -> CompareOp.LE;
-                        default -> throw invalid("UNSUPPORTED_CONDITION", d.id());
-                    };
-                    if (comparison.group(3) != null || comparison.group(4) != null) {
-                        if (op != CompareOp.EQ && op != CompareOp.NE) throw invalid("UNSUPPORTED_CONDITION", d.id());
-                        String literal = comparison.group(3) != null ? comparison.group(3) : comparison.group(4);
-                        yield new Condition(ConditionKind.COMPARE, lhs, op, RhsKind.STRING, literal);
-                    }
-                    if (comparison.group(5) != null) {
-                        yield new Condition(ConditionKind.COMPARE, lhs, op, RhsKind.VARIABLE, comparison.group(5));
-                    }
-                    if (comparison.group(6) != null) {
-                        if (op != CompareOp.EQ && op != CompareOp.NE) throw invalid("UNSUPPORTED_CONDITION", d.id());
-                        yield new Condition(ConditionKind.COMPARE, lhs, op, RhsKind.BOOLEAN, comparison.group(6));
-                    }
-                    if (comparison.group(7) != null) {
-                        yield new Condition(ConditionKind.COMPARE, lhs, op, RhsKind.NUMBER, comparison.group(7));
-                    }
-                    throw invalid("UNSUPPORTED_CONDITION", d.id());
-                }
-                var reference = REFERENCE.matcher(value);
-                if (reference.matches()) {
-                    yield new Condition(reference.group(1) != null ? ConditionKind.NOT_REFERENCE : ConditionKind.REFERENCE, reference.group(2), null);
-                }
-                throw invalid("UNSUPPORTED_CONDITION", d.id());
-            }
+            case "validation" -> parseCompoundCondition(value, d.id());
             default -> throw invalid("UNSUPPORTED_CONDITION", d.id());
         };
+    }
+
+    private static Condition parseCompoundCondition(String raw, String nodeId) {
+        String trimmed = stripOuterParens(raw.strip());
+        if (trimmed.isEmpty()) throw invalid("UNSUPPORTED_CONDITION", nodeId);
+        List<String> orParts = splitTopLevel(trimmed, "||");
+        if (orParts.size() > 1) {
+            var list = new ArrayList<Condition>(orParts.size());
+            for (String part : orParts) list.add(parseCompoundCondition(part, nodeId));
+            return Condition.composite(ConditionKind.OR, list);
+        }
+        List<String> andParts = splitTopLevel(trimmed, "&&");
+        if (andParts.size() > 1) {
+            var list = new ArrayList<Condition>(andParts.size());
+            for (String part : andParts) list.add(parseCompoundCondition(part, nodeId));
+            return Condition.composite(ConditionKind.AND, list);
+        }
+        if (trimmed.startsWith("!") && !trimmed.startsWith("!=")) {
+            String inner = trimmed.substring(1).strip();
+            if (inner.startsWith("(") || inner.startsWith("#") || inner.startsWith("@") || inner.startsWith("!")) {
+                return Condition.composite(ConditionKind.NOT, List.of(parseCompoundCondition(inner, nodeId)));
+            }
+        }
+        if (trimmed.startsWith("#")) {
+            String name = trimmed.substring(1).strip();
+            if (!NAME.matcher(name).matches()) throw invalid("INVALID_CONDITION_IDENTIFIER", nodeId);
+            return new Condition(ConditionKind.INTENT, name, null);
+        }
+        if (trimmed.startsWith("@")) {
+            String name = trimmed.substring(1).strip();
+            if (!NAME.matcher(name).matches()) throw invalid("INVALID_CONDITION_IDENTIFIER", nodeId);
+            return new Condition(ConditionKind.ENTITY, name, null);
+        }
+        if ("true".equals(trimmed) || "false".equals(trimmed)) {
+            return new Condition(ConditionKind.BOOLEAN, trimmed, null);
+        }
+        var comparison = COMPARISON.matcher(trimmed);
+        if (comparison.matches()) {
+            String lhs = comparison.group(1);
+            CompareOp op = switch (comparison.group(2)) {
+                case "==" -> CompareOp.EQ;
+                case "!=" -> CompareOp.NE;
+                case ">" -> CompareOp.GT;
+                case ">=" -> CompareOp.GE;
+                case "<" -> CompareOp.LT;
+                case "<=" -> CompareOp.LE;
+                default -> throw invalid("UNSUPPORTED_CONDITION", nodeId);
+            };
+            if (comparison.group(3) != null || comparison.group(4) != null) {
+                if (op != CompareOp.EQ && op != CompareOp.NE) throw invalid("UNSUPPORTED_CONDITION", nodeId);
+                String literal = comparison.group(3) != null ? comparison.group(3) : comparison.group(4);
+                return new Condition(ConditionKind.COMPARE, lhs, op, RhsKind.STRING, literal);
+            }
+            if (comparison.group(5) != null) {
+                return new Condition(ConditionKind.COMPARE, lhs, op, RhsKind.VARIABLE, comparison.group(5));
+            }
+            if (comparison.group(6) != null) {
+                if (op != CompareOp.EQ && op != CompareOp.NE) throw invalid("UNSUPPORTED_CONDITION", nodeId);
+                return new Condition(ConditionKind.COMPARE, lhs, op, RhsKind.BOOLEAN, comparison.group(6));
+            }
+            if (comparison.group(7) != null) {
+                return new Condition(ConditionKind.COMPARE, lhs, op, RhsKind.NUMBER, comparison.group(7));
+            }
+            throw invalid("UNSUPPORTED_CONDITION", nodeId);
+        }
+        var reference = REFERENCE.matcher(trimmed);
+        if (reference.matches()) {
+            return new Condition(reference.group(1) != null ? ConditionKind.NOT_REFERENCE : ConditionKind.REFERENCE, reference.group(2), null);
+        }
+        throw invalid("UNSUPPORTED_CONDITION", nodeId);
+    }
+
+    private static String stripOuterParens(String expr) {
+        String s = expr;
+        while (s.startsWith("(") && s.endsWith(")")) {
+            int depth = 0;
+            char quote = 0;
+            boolean wrapsWhole = true;
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (quote != 0) {
+                    if (c == '\\' && i + 1 < s.length()) { i++; continue; }
+                    if (c == quote) quote = 0;
+                    continue;
+                }
+                if (c == '"' || c == '\'') { quote = c; continue; }
+                if (c == '(') depth++;
+                else if (c == ')') {
+                    depth--;
+                    if (depth == 0 && i < s.length() - 1) { wrapsWhole = false; break; }
+                }
+            }
+            if (!wrapsWhole || depth != 0) break;
+            s = s.substring(1, s.length() - 1).strip();
+        }
+        return s;
+    }
+
+    private static List<String> splitTopLevel(String expr, String op) {
+        var parts = new ArrayList<String>();
+        int depth = 0;
+        char quote = 0;
+        int start = 0;
+        int opLen = op.length();
+        for (int i = 0; i < expr.length(); i++) {
+            char c = expr.charAt(i);
+            if (quote != 0) {
+                if (c == '\\' && i + 1 < expr.length()) { i++; continue; }
+                if (c == quote) quote = 0;
+                continue;
+            }
+            if (c == '"' || c == '\'') { quote = c; continue; }
+            if (c == '(') depth++;
+            else if (c == ')') depth--;
+            else if (depth == 0 && expr.startsWith(op, i)) {
+                parts.add(expr.substring(start, i));
+                i += opLen - 1;
+                start = i + 1;
+            }
+        }
+        parts.add(expr.substring(start));
+        return parts;
     }
 
     private static Map<String, Object> assignments(Draft d) {
@@ -627,14 +720,16 @@ public final class LocalRuntime {
     }
 
     private static boolean matches(Condition condition, Input input, Map<String, Object> context) {
-        Object value = context.get(condition.name());
         return switch (condition.kind()) {
             case BOOLEAN -> "true".equals(condition.name());
             case INTENT -> condition.name().equals(input.intent());
             case ENTITY -> input.entities().contains(condition.name());
-            case REFERENCE -> isTruthy(value);
-            case NOT_REFERENCE -> !isTruthy(value);
-            case COMPARE -> compare(value, condition, context);
+            case REFERENCE -> isTruthy(context.get(condition.name()));
+            case NOT_REFERENCE -> !isTruthy(context.get(condition.name()));
+            case COMPARE -> compare(context.get(condition.name()), condition, context);
+            case AND -> condition.children().stream().allMatch(c -> matches(c, input, context));
+            case OR -> condition.children().stream().anyMatch(c -> matches(c, input, context));
+            case NOT -> !matches(condition.children().getFirst(), input, context);
         };
     }
 

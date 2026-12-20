@@ -412,4 +412,25 @@ class LocalRuntimeTests {
         assertThat(started.outputs()).extracting(Output::text)
                 .containsExactly("RAFAEL|3|90|alto");
     }
+
+    @Test void evaluatesCompoundEntryConditions() {
+        var root = start("root", "text");
+        data(root).put("waitForUserInput", true);
+        var vipBoleto = node("vipBoleto", "text", 200, 0, "validation", "(#segunda_via || #pagamento) && $tentativas < 3 && !$bloqueado");
+        data(vipBoleto).put("text", "Boleto enviado!");
+        var blocked = node("blocked", "text", 200, 100, "validation", "#segunda_via && $bloqueado");
+        data(blocked).put("text", "Conta bloqueada.");
+        var doc = new LinkedHashMap<>(canvas(List.of(root, vipBoleto, blocked), List.of(
+                edge("e1", "root", "vipBoleto", false),
+                edge("e2", "root", "blocked", false)
+        )));
+        doc.put("variables", Map.of("tentativas", 1, "bloqueado", false));
+
+        var compiled = LocalRuntime.compile(doc);
+        assertThat(compiled.valid()).isTrue();
+        var started = LocalRuntime.start(compiled.graph(), Map.of());
+        var resumed = LocalRuntime.resume(compiled.graph(), started.state(), new Input("quero pagar", "pagamento", Set.of()));
+        assertThat(resumed.state().currentNodeId()).isEqualTo("vipBoleto");
+        assertThat(resumed.outputs()).extracting(Output::text).containsExactly("Boleto enviado!");
+    }
 }

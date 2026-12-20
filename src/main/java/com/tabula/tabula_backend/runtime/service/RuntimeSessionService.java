@@ -78,41 +78,54 @@ public class RuntimeSessionService {
     public record View(String id, String projectId, String flowId, String versionId, long versionRevision,
                        long revision, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs,
                        List<String> visited, List<LocalRuntime.Diagnostic> diagnostics, SessionStatus sessionStatus,
-                       Recognition recognition, List<LocalRuntime.Option> options) {
+                       Recognition recognition, List<LocalRuntime.Option> options, Map<String, Object> context) {
         public View {
             options = options == null ? List.of() : List.copyOf(options);
+            context = context == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(context));
+        }
+        public View(String id, String projectId, String flowId, String versionId, long versionRevision,
+                    long revision, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs,
+                    List<String> visited, List<LocalRuntime.Diagnostic> diagnostics, SessionStatus sessionStatus,
+                    Recognition recognition, List<LocalRuntime.Option> options) {
+            this(id, projectId, flowId, versionId, versionRevision, revision, state, outputs, visited, diagnostics, sessionStatus, recognition, options, Map.of());
         }
         public View(String id, String projectId, String flowId, String versionId, long versionRevision,
                     long revision, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs,
                     List<String> visited, List<LocalRuntime.Diagnostic> diagnostics) {
-            this(id, projectId, flowId, versionId, versionRevision, revision, state, outputs, visited, diagnostics, SessionStatus.OPEN, null, List.of());
+            this(id, projectId, flowId, versionId, versionRevision, revision, state, outputs, visited, diagnostics, SessionStatus.OPEN, null, List.of(), Map.of());
         }
         public View(String id, String projectId, String flowId, String versionId, long versionRevision,
                     long revision, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs,
                     List<String> visited, List<LocalRuntime.Diagnostic> diagnostics, SessionStatus sessionStatus) {
-            this(id, projectId, flowId, versionId, versionRevision, revision, state, outputs, visited, diagnostics, sessionStatus, null, List.of());
+            this(id, projectId, flowId, versionId, versionRevision, revision, state, outputs, visited, diagnostics, sessionStatus, null, List.of(), Map.of());
         }
         public View(String id, String projectId, String flowId, String versionId, long versionRevision,
                     long revision, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs,
                     List<String> visited, List<LocalRuntime.Diagnostic> diagnostics, SessionStatus sessionStatus,
                     Recognition recognition) {
-            this(id, projectId, flowId, versionId, versionRevision, revision, state, outputs, visited, diagnostics, sessionStatus, recognition, List.of());
+            this(id, projectId, flowId, versionId, versionRevision, revision, state, outputs, visited, diagnostics, sessionStatus, recognition, List.of(), Map.of());
         }
     }
     public record HistoryItem(long revision, String text, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs,
                               List<String> visited, List<LocalRuntime.Diagnostic> diagnostics, SessionStatus sessionStatus,
-                              Recognition recognition, List<LocalRuntime.Option> options) {
+                              Recognition recognition, List<LocalRuntime.Option> options, Map<String, Object> context) {
         public HistoryItem {
             options = options == null ? List.of() : List.copyOf(options);
+            context = context == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(context));
+        }
+        public HistoryItem(long revision, String text, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs,
+                           List<String> visited, List<LocalRuntime.Diagnostic> diagnostics, SessionStatus sessionStatus,
+                           Recognition recognition, List<LocalRuntime.Option> options) {
+            this(revision, text, state, outputs, visited, diagnostics, sessionStatus, recognition, options, Map.of());
         }
         public HistoryItem(long revision, String text, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs,
                            List<String> visited, List<LocalRuntime.Diagnostic> diagnostics, SessionStatus sessionStatus) {
-            this(revision, text, state, outputs, visited, diagnostics, sessionStatus, null, List.of());
+            this(revision, text, state, outputs, visited, diagnostics, sessionStatus, null, List.of(), Map.of());
         }
         public HistoryItem(long revision, String text, LocalRuntime.Mode state, List<LocalRuntime.Output> outputs,
                            List<String> visited, List<LocalRuntime.Diagnostic> diagnostics, SessionStatus sessionStatus,
                            Recognition recognition) {
-            this(revision, text, state, outputs, visited, diagnostics, sessionStatus, recognition, List.of());
+            this(revision, text, state, outputs, visited, diagnostics, sessionStatus, recognition, List.of(), Map.of());
         }
     }
     public record Detail(View current, List<HistoryItem> history, boolean historyTruncated) {}
@@ -413,7 +426,7 @@ public class RuntimeSessionService {
         }
         Collections.reverse(items);
         var current = items.getLast();
-        return new Detail(new View(s.id(), s.project(), s.flow(), s.version(), s.versionRevision(), current.revision(), current.state(), current.outputs(), current.visited(), current.diagnostics(), current.sessionStatus(), current.recognition(), current.options()), items, truncated);
+        return new Detail(new View(s.id(), s.project(), s.flow(), s.version(), s.versionRevision(), current.revision(), current.state(), current.outputs(), current.visited(), current.diagnostics(), current.sessionStatus(), current.recognition(), current.options(), current.context()), items, truncated);
     }
 
     private View openReplay(Session s, String requestHash) {
@@ -425,12 +438,12 @@ public class RuntimeSessionService {
         return view(s, revision, result, null);
     }
     private View view(Session s, long revision, Result result, Recognition recognition) {
-        return new View(s.id(), s.project(), s.flow(), s.version(), s.versionRevision(), revision, result.state().mode(), result.outputs(), result.visited(), result.diagnostics(), sessionStatus(s, revision), recognition, result.options());
+        return new View(s.id(), s.project(), s.flow(), s.version(), s.versionRevision(), revision, result.state().mode(), result.outputs(), result.visited(), result.diagnostics(), sessionStatus(s, revision), recognition, result.options(), result.state().context());
     }
     private HistoryItem historyItem(Session s, Ref ref) {
         Event e = event(s, ref);
         var result = e.result();
-        return new HistoryItem(ref.revision(), e.text(), result.state().mode(), result.outputs(), result.visited(), result.diagnostics(), sessionStatus(s, ref.revision()), e.recognition(), result.options());
+        return new HistoryItem(ref.revision(), e.text(), result.state().mode(), result.outputs(), result.visited(), result.diagnostics(), sessionStatus(s, ref.revision()), e.recognition(), result.options(), result.state().context());
     }
     private static SessionStatus sessionStatus(Session s, long revision) {
         return s.closedRevision() != null && revision >= s.closedRevision() ? SessionStatus.CLOSED : SessionStatus.OPEN;
