@@ -43,8 +43,10 @@ public class GenerativeResponseService {
                 continue;
             }
             String userPrompt = buildPrompt(output.text(), userText, context);
-            Optional<String> generated = llm.complete(SYSTEM_PROMPT, userPrompt, 0.4, 1024);
-            resolved.add(new LocalRuntime.Output(output.nodeId(), generated.orElse(output.text()), true));
+            double temperature = resolveTemperature(output.generativeLevel());
+            int maxTokens = resolveMaxTokens(output.generativeMaxTokens());
+            Optional<String> generated = llm.complete(SYSTEM_PROMPT, userPrompt, temperature, maxTokens);
+            resolved.add(new LocalRuntime.Output(output.nodeId(), generated.orElse(output.text()), true, output.generativeMaxTokens(), output.generativeLevel()));
         }
         return new LocalRuntime.Result(
                 result.state(),
@@ -53,6 +55,17 @@ public class GenerativeResponseService {
                 result.diagnostics(),
                 result.options()
         );
+    }
+
+    private static double resolveTemperature(String level) {
+        if ("precise".equalsIgnoreCase(level)) return 0.15;
+        if ("creative".equalsIgnoreCase(level)) return 0.8;
+        return 0.4;
+    }
+
+    private static int resolveMaxTokens(Integer configured) {
+        if (configured == null) return 1024;
+        return Math.max(64, Math.min(4096, configured));
     }
 
     private static String buildPrompt(String instruction, String userText, Map<String, Object> context) {

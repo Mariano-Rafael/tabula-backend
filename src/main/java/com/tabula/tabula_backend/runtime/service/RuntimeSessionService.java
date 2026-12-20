@@ -10,6 +10,7 @@ import com.tabula.tabula_backend.portfolio.service.PortfolioService;
 import com.tabula.tabula_backend.runtime.LocalRuntime;
 import com.tabula.tabula_backend.runtime.LocalRuntime.Result;
 import com.tabula.tabula_backend.runtime.llm.GenerativeResponseService;
+import com.tabula.tabula_backend.runtime.webhook.WebhookExecutor;
 import com.tabula.tabula_backend.runtime.nlu.LexicalNluClassifier;
 import com.tabula.tabula_backend.runtime.nlu.NluClassifier;
 import com.tabula.tabula_backend.runtime.nlu.NluClassifier.Recognition;
@@ -42,18 +43,27 @@ public class RuntimeSessionService {
     private final ProjectNluService nluLibraries;
     private final NluClassifier nluClassifier;
     private final GenerativeResponseService generativeResponses;
+    private final WebhookExecutor webhookExecutor;
 
     public RuntimeSessionService(JdbcTemplate sql, PlatformTransactionManager manager, PortfolioService portfolios,
                                  SavedCanvasPreparationService preparation, EditorVersionService versions,
                                  RuntimeDocumentStore documents, FlowJsonCodec codec, ObjectMapper json) {
-        this(sql, manager, portfolios, preparation, versions, documents, codec, json, null, new LexicalNluClassifier(0.35, 0.05), null);
+        this(sql, manager, portfolios, preparation, versions, documents, codec, json, null, new LexicalNluClassifier(0.35, 0.05), null, null);
     }
 
     public RuntimeSessionService(JdbcTemplate sql, PlatformTransactionManager manager, PortfolioService portfolios,
                                  SavedCanvasPreparationService preparation, EditorVersionService versions,
                                  RuntimeDocumentStore documents, FlowJsonCodec codec, ObjectMapper json,
                                  ProjectNluService nluLibraries, NluClassifier nluClassifier) {
-        this(sql, manager, portfolios, preparation, versions, documents, codec, json, nluLibraries, nluClassifier, null);
+        this(sql, manager, portfolios, preparation, versions, documents, codec, json, nluLibraries, nluClassifier, null, null);
+    }
+
+    public RuntimeSessionService(JdbcTemplate sql, PlatformTransactionManager manager, PortfolioService portfolios,
+                                 SavedCanvasPreparationService preparation, EditorVersionService versions,
+                                 RuntimeDocumentStore documents, FlowJsonCodec codec, ObjectMapper json,
+                                 ProjectNluService nluLibraries, NluClassifier nluClassifier,
+                                 GenerativeResponseService generativeResponses) {
+        this(sql, manager, portfolios, preparation, versions, documents, codec, json, nluLibraries, nluClassifier, generativeResponses, null);
     }
 
     @Autowired
@@ -61,7 +71,7 @@ public class RuntimeSessionService {
                                  SavedCanvasPreparationService preparation, EditorVersionService versions,
                                  RuntimeDocumentStore documents, FlowJsonCodec codec, ObjectMapper json,
                                  ProjectNluService nluLibraries, NluClassifier nluClassifier,
-                                 GenerativeResponseService generativeResponses) {
+                                 GenerativeResponseService generativeResponses, WebhookExecutor webhookExecutor) {
         this.sql = sql; this.tx = new TransactionTemplate(manager);
         // MySQL's default REPEATABLE READ may establish a stale snapshot before the
         // portfolio lock is acquired, hiding a concurrently committed idempotency key.
@@ -72,6 +82,7 @@ public class RuntimeSessionService {
         this.nluLibraries = nluLibraries;
         this.nluClassifier = nluClassifier == null ? new LexicalNluClassifier(0.35, 0.05) : nluClassifier;
         this.generativeResponses = generativeResponses;
+        this.webhookExecutor = webhookExecutor;
     }
 
     public enum SessionStatus { OPEN, CLOSED }
@@ -223,7 +234,7 @@ public class RuntimeSessionService {
                 entityValues.putIfAbsent(matched.entity(), matched.value());
             }
             var input = new LocalRuntime.Input(text, effective.intent(), effective.entities(), entityValues);
-            var rawResult = LocalRuntime.resume(compilation.graph(), previous.result().state(), input);
+            var rawResult = LocalRuntime.resume(compilation.graph(), previous.result().state(), input, webhookExecutor);
             var result = generativeResponses == null ? rawResult : generativeResponses.resolve(rawResult, text);
             long next = s.revision() + 1;
             String data = json.writeValueAsString(new Event(s.snapshotHash(), next, text, result, effective));

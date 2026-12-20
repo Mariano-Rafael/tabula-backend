@@ -93,6 +93,8 @@ class HybridLlmRuntimeTests {
         startData.put("conditionType", "boolean");
         startData.put("conditionValue", "true");
         startData.put("generative", true);
+        startData.put("generativeMaxTokens", 256);
+        startData.put("generativeLevel", "creative");
         startData.put("text", "Cumprimente $cliente e pergunte como ajudar na cobrança.");
         var startNode = Map.<String, Object>of(
                 "id", "start",
@@ -116,10 +118,14 @@ class HybridLlmRuntimeTests {
         assertThat(raw.outputs().getFirst().text()).contains("Rafael");
 
         var capturedUserPrompt = new StringBuilder();
+        var capturedTemp = new double[1];
+        var capturedMaxTokens = new int[1];
         LlmClient stubLlm = new LlmClient() {
             @Override public boolean isConfigured() { return true; }
             @Override public Optional<String> complete(String system, String user, double temperature, int maxTokens) {
                 capturedUserPrompt.append(user);
+                capturedTemp[0] = temperature;
+                capturedMaxTokens[0] = maxTokens;
                 return Optional.of("Olá Rafael! Como posso te ajudar com sua cobrança hoje?");
             }
         };
@@ -128,5 +134,7 @@ class HybridLlmRuntimeTests {
         assertThat(resolved.outputs().getFirst().text())
                 .isEqualTo("Olá Rafael! Como posso te ajudar com sua cobrança hoje?");
         assertThat(capturedUserPrompt.toString()).contains("Cumprimente Rafael");
+        assertThat(capturedTemp[0]).isEqualTo(0.8);
+        assertThat(capturedMaxTokens[0]).isEqualTo(256);
     }
 }

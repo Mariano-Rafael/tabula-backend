@@ -9,8 +9,10 @@ import com.tabula.tabula_backend.portfolio.service.PortfolioService;
 import com.tabula.tabula_backend.runtime.LocalRuntime;
 import com.tabula.tabula_backend.runtime.LocalRuntime.Graph;
 import com.tabula.tabula_backend.runtime.LocalRuntime.Result;
+import com.tabula.tabula_backend.runtime.webhook.WebhookExecutor;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.DeserializationFeature;
@@ -28,14 +30,22 @@ public class SavedCanvasPreparationService {
     private final PortfolioService portfolios;
     private final FlowJsonCodec codec;
     private final ObjectMapper json;
+    private final WebhookExecutor webhookExecutor;
 
     public SavedCanvasPreparationService(EditorVersionService versions, FlowMetadataService flows, PortfolioService portfolios,
                                          FlowJsonCodec codec, ObjectMapper json) {
+        this(versions, flows, portfolios, codec, json, null);
+    }
+
+    @Autowired
+    public SavedCanvasPreparationService(EditorVersionService versions, FlowMetadataService flows, PortfolioService portfolios,
+                                         FlowJsonCodec codec, ObjectMapper json, WebhookExecutor webhookExecutor) {
         this.versions = versions;
         this.flows = flows;
         this.portfolios = portfolios;
         this.codec = codec;
         this.json = json;
+        this.webhookExecutor = webhookExecutor;
     }
 
     public record Prepared(String projectId, String portfolioId, String flowId, String versionId, long revision,
@@ -88,7 +98,7 @@ public class SavedCanvasPreparationService {
             throw new RuntimePreparationException(HttpStatus.UNPROCESSABLE_ENTITY, "RUNTIME_CANVAS_INVALID",
                     "O canvas salvo não pode ser executado pelo motor local.", compiled.diagnostics());
         }
-        var initial = LocalRuntime.start(compiled.graph(), Map.of());
+        var initial = LocalRuntime.start(compiled.graph(), Map.of(), webhookExecutor);
         if (initial.state().mode() == LocalRuntime.Mode.DIAGNOSTIC) {
             throw new RuntimePreparationException(HttpStatus.UNPROCESSABLE_ENTITY, "RUNTIME_START_FAILED",
                     "Não foi possível iniciar o fluxo salvo.", initial.diagnostics());

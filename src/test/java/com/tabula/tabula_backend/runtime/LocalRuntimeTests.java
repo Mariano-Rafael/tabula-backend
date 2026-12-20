@@ -1,5 +1,7 @@
 package com.tabula.tabula_backend.runtime;
 
+import com.tabula.tabula_backend.runtime.webhook.WebhookExecutor;
+import com.tabula.tabula_backend.runtime.webhook.WebhookHttpClient;
 import org.junit.jupiter.api.Test;
 import java.util.*;
 import static com.tabula.tabula_backend.runtime.LocalRuntime.*;
@@ -441,5 +443,82 @@ class LocalRuntimeTests {
         var compiled = LocalRuntime.compile(canvas(List.of(root, bad), List.of(edge("e1", "root", "bad", false))));
         assertThat(compiled.valid()).isFalse();
         assertThat(compiled.diagnostics()).extracting(Diagnostic::code).contains("UNSUPPORTED_CONDITION");
+    }
+
+    @Test void executesWebhookNodeInterpolatingContextAndMappingJsonResponse() {
+        var root = start("root", "text");
+        data(root).put("waitForUserInput", true);
+        data(root).put("text", "Informe seu CPF:");
+
+        var hook = node("hook", "webhook", 200, 0, "boolean", "true");
+        data(hook).put("text", "");
+        data(hook).put("variables", List.of(Map.of("name", "$cpf", "value", "$input", "scope", "context")));
+        data(hook).put("webhook", Map.of(
+                "method", "POST",
+                "url", "https://api.exemplo.com/v1/clientes/$cpf",
+                "headers", List.of(Map.of("key", "Authorization", "value", "Bearer $token")),
+                "body", "{\"cpf\":\"$cpf\"}",
+                "statusVar", "$httpStatus",
+                "responseMappings", List.of(
+                        Map.of("jsonPath", "cliente.nome", "targetVar", "$clienteNome"),
+                        Map.of("jsonPath", "faturas.0.valor", "targetVar", "$valorFatura")
+                )
+        ));
+
+        var ok = node("ok", "text", 400, 0, "validation", "$httpStatus == 200");
+        data(ok).put("text", "Olá $clienteNome, fatura de R$ $valorFatura.");
+        var err = node("err", "text", 400, 120, "validation", "$httpStatus != 200");
+        data(err).put("text", "Erro na consulta.");
+
+        var doc = new LinkedHashMap<>(canvas(
+                List.of(root, hook, ok, err),
+                List.of(edge("e1", "root", "hook", false), edge("e2", "hook", "ok", false), edge("e3", "hook", "err", false))
+        ));
+        doc.put("variables", Map.of("token", "abc123", "cpf", "", "httpStatus", 0, "clienteNome", "", "valorFatura", ""));
+
+        var compiled = LocalRuntime.compile(doc);
+        assertThat(compiled.valid()).isTrue();
+
+        var captured = new ArrayList<WebhookExecutor.Request>();
+        WebhookExecutor stub = request -> {
+            captured.add(request);
+            return new WebhookExecutor.Response(200,
+                    "{\"cliente\":{\"nome\":\"Maria\"},\"faturas\":[{\"valor\":149.9}]}", null);
+        };
+
+        var started = LocalRuntime.start(compiled.graph(), Map.of(), stub);
+        var resumed = LocalRuntime.resume(compiled.graph(), started.state(), new Input("12345678900", null, Set.of()), stub);
+
+        assertThat(captured).hasSize(1);
+        assertThat(captured.getFirst().method()).isEqualTo("POST");
+        assertThat(captured.getFirst().url()).isEqualTo("https://api.exemplo.com/v1/clientes/12345678900");
+        assertThat(captured.getFirst().headers()).containsEntry("Authorization", "Bearer abc123");
+        assertThat(captured.getFirst().body()).isEqualTo("{\"cpf\":\"12345678900\"}");
+
+        assertThat(resumed.state().currentNodeId()).isEqualTo("ok");
+        assertThat(resumed.state().context())
+                .containsEntry("httpStatus", 200)
+                .containsEntry("clienteNome", "Maria")
+                .containsEntry("valorFatura", 149.9);
+        assertThat(resumed.outputs()).extracting(Output::text)
+                .containsExactly("Olá Maria, fatura de R$ 149.9.");
+    }
+
+    @Test void webhookHttpClientBlocksSsrfPrivateAndLocalAddresses() {
+        var client = new WebhookHttpClient();
+        for (String blockedUrl : List.of(
+                "http://localhost:8080/api",
+                "http://127.0.0.1/admin",
+                "http://10.0.0.5/internal",
+                "http://172.16.0.1/secret",
+                "http://192.168.1.1/router",
+                "http://169.254.169.254/latest/meta-data/",
+                "http://metadata.google.internal/computeMetadata/v1/",
+                "file:///etc/passwd"
+        )) {
+            var res = client.execute(new WebhookExecutor.Request("GET", blockedUrl, Map.of(), ""));
+            assertThat(res.statusCode()).as("URL should be blocked: %s", blockedUrl).isZero();
+            assertThat(res.error()).as("Error should be present for: %s", blockedUrl).isNotBlank();
+        }
     }
 }

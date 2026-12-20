@@ -1,10 +1,13 @@
 package com.tabula.tabula_backend.runtime;
 
+import com.tabula.tabula_backend.runtime.webhook.WebhookExecutor;
 import java.math.BigDecimal;
 import java.text.Normalizer;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Pure, deterministic prototype for local canvas execution. No persistence or NLP.
@@ -22,14 +25,18 @@ public final class LocalRuntime {
     private static final Pattern COMPARISON = Pattern.compile(
             "^\\$([A-Za-z0-9_]{1,128})\\s*(==|!=|>=|<=|>|<)\\s*(?:\"([^\"\\\\]*)\"|'([^'\\\\]*)'|\\$([A-Za-z0-9_]{1,128})|(true|false)|(-?\\d+(?:\\.\\d+)?))$");
     private static final Pattern REFERENCE = Pattern.compile("^(!)?\\$([A-Za-z0-9_]{1,128})$");
+    private static final ObjectMapper WEBHOOK_JSON = new ObjectMapper();
 
     private LocalRuntime() {}
 
     public enum Mode { WAITING, FINISHED, DIAGNOSTIC }
     public record Diagnostic(String code, String elementId) {}
-    public record Output(String nodeId, String text, boolean generative) {
+    public record Output(String nodeId, String text, boolean generative, Integer generativeMaxTokens, String generativeLevel) {
         public Output(String nodeId, String text) {
-            this(nodeId, text, false);
+            this(nodeId, text, false, null, null);
+        }
+        public Output(String nodeId, String text, boolean generative) {
+            this(nodeId, text, generative, null, null);
         }
     }
     public record Option(String id, String label) {}
@@ -96,8 +103,10 @@ public final class LocalRuntime {
     private record Edge(String target, String sourceHandle, boolean fallback) {}
     private record Position(double x, double y) {}
     private record NodeOption(String id, String label, String response) {}
-    private record Node(String id, boolean isOptions, boolean isOpen, boolean isGenerative, Behavior behavior, String text, Condition condition, Map<String, Object> assignments,
-                        Position absolute, List<Edge> children, List<NodeOption> options) {
+    private record WebhookMapping(String jsonPath, String targetVar) {}
+    private record WebhookConfig(String method, String url, Map<String, String> headers, String body, String statusVar, List<WebhookMapping> mappings) {}
+    private record Node(String id, boolean isOptions, boolean isOpen, boolean isGenerative, Integer generativeMaxTokens, String generativeLevel, Behavior behavior, String text, Condition condition, Map<String, Object> assignments,
+                        Position absolute, List<Edge> children, List<NodeOption> options, WebhookConfig webhook) {
         List<Option> publicOptions() {
             if (!isOptions || options.isEmpty()) return List.of();
             return options.stream().map(opt -> new Option(opt.id(), opt.label())).toList();
@@ -133,7 +142,7 @@ public final class LocalRuntime {
             var item = object(value, "INVALID_NODE", null);
             String id = id(item.get("id"), "INVALID_NODE_ID", null);
             String type = item.get("type") instanceof String s ? s : "";
-            if (!Set.of("group", "text", "standard", "question", "options", "generative").contains(type)) throw invalid("UNSUPPORTED_NODE_TYPE", id);
+            if (!Set.of("group", "text", "standard", "question", "options", "generative", "webhook").contains(type)) throw invalid("UNSUPPORTED_NODE_TYPE", id);
             var data = object(item.get("data"), "INVALID_NODE_DATA", id);
             var position = object(item.get("position"), "INVALID_POSITION", id);
             double x = coordinate(position.get("x"), id), y = coordinate(position.get("y"), id);
@@ -196,6 +205,18 @@ public final class LocalRuntime {
             boolean isOpen = Boolean.TRUE.equals(d.data().get("isOpen"));
             if (d.data().containsKey("generative") && !(d.data().get("generative") instanceof Boolean)) throw invalid("INVALID_GENERATIVE", d.id());
             boolean isGenerative = Boolean.TRUE.equals(d.data().get("generative")) || "generative".equals(d.type());
+            Integer generativeMaxTokens = null;
+            if (d.data().get("generativeMaxTokens") instanceof Number num) {
+                int rawTokens = num.intValue();
+                generativeMaxTokens = Math.max(64, Math.min(4096, rawTokens));
+            }
+            String generativeLevel = null;
+            if (d.data().get("generativeLevel") instanceof String lvl) {
+                String normalizedLvl = lvl.strip().toLowerCase(Locale.ROOT);
+                if (Set.of("precise", "balanced", "creative").contains(normalizedLvl)) {
+                    generativeLevel = normalizedLvl;
+                }
+            }
             if (d.data().containsKey("original") || d.data().containsKey("condition") || d.data().containsKey("conditions")) throw invalid("UNSUPPORTED_NODE_SEMANTICS", d.id());
             List<NodeOption> parsedOptions = parseOutputs(d);
             if (d.data().get("text") != null && !(d.data().get("text") instanceof String)) throw invalid("INVALID_RESPONSE", d.id());
@@ -217,7 +238,8 @@ public final class LocalRuntime {
             boolean noCondition = rawConditionValue == null || (rawConditionValue instanceof String s && s.isBlank());
             Condition condition = fallbackOnly || ((optionOnly || isOpen) && noCondition) ? null : condition(d);
             Behavior behavior = behavior(d);
-            nodes.put(d.id(), new Node(d.id(), "options".equals(d.type()), isOpen, isGenerative, behavior, text, condition, assignments(d), positions.get(d.id()), List.copyOf(children), parsedOptions));
+            WebhookConfig webhook = "webhook".equals(d.type()) ? parseWebhook(d) : null;
+            nodes.put(d.id(), new Node(d.id(), "options".equals(d.type()), isOpen, isGenerative, generativeMaxTokens, generativeLevel, behavior, text, condition, assignments(d), positions.get(d.id()), List.copyOf(children), parsedOptions, webhook));
         }
         if (start == null) throw invalid("START_NODE_REQUIRED", null);
         var openNodes = nodes.values().stream()
@@ -508,8 +530,54 @@ public final class LocalRuntime {
         return normalized;
     }
 
+    private static WebhookConfig parseWebhook(Draft d) {
+        Object raw = d.data().get("webhook");
+        if (raw == null) throw invalid("INVALID_WEBHOOK", d.id());
+        var cfg = object(raw, "INVALID_WEBHOOK", d.id());
+        String method = cfg.get("method") instanceof String s && !s.isBlank() ? s.strip().toUpperCase(Locale.ROOT) : "GET";
+        if (!Set.of("GET", "POST", "PUT", "PATCH", "DELETE").contains(method)) throw invalid("INVALID_WEBHOOK", d.id());
+        if (!(cfg.get("url") instanceof String url) || url.isBlank() || url.length() > 2000) throw invalid("INVALID_WEBHOOK", d.id());
+        var headers = new LinkedHashMap<String, String>();
+        if (cfg.get("headers") instanceof List<?> list) {
+            if (list.size() > 30) throw invalid("INVALID_WEBHOOK", d.id());
+            for (Object item : list) {
+                var h = object(item, "INVALID_WEBHOOK", d.id());
+                if (h.get("key") instanceof String k && !k.isBlank() && h.get("value") instanceof String v) {
+                    headers.put(k.strip(), v);
+                }
+            }
+        }
+        String body = cfg.get("body") instanceof String b ? b : "";
+        if (body.length() > 20000) throw invalid("INVALID_WEBHOOK", d.id());
+        String statusVar = null;
+        if (cfg.get("statusVar") instanceof String sv && !sv.isBlank()) {
+            String clean = sv.strip();
+            if (clean.startsWith("$")) clean = clean.substring(1);
+            if (!NAME.matcher(clean).matches()) throw invalid("INVALID_WEBHOOK", d.id());
+            statusVar = clean;
+        }
+        var mappings = new ArrayList<WebhookMapping>();
+        if (cfg.get("responseMappings") instanceof List<?> list) {
+            if (list.size() > 50) throw invalid("INVALID_WEBHOOK", d.id());
+            for (Object item : list) {
+                var m = object(item, "INVALID_WEBHOOK", d.id());
+                if (m.get("jsonPath") instanceof String path && !path.isBlank() && m.get("targetVar") instanceof String tv && !tv.isBlank()) {
+                    String clean = tv.strip();
+                    if (clean.startsWith("$")) clean = clean.substring(1);
+                    if (!NAME.matcher(clean).matches()) throw invalid("INVALID_WEBHOOK", d.id());
+                    mappings.add(new WebhookMapping(path.strip(), clean));
+                }
+            }
+        }
+        return new WebhookConfig(method, url.strip(), Collections.unmodifiableMap(headers), body, statusVar, List.copyOf(mappings));
+    }
+
     /** Initializes execution. The start condition is evaluated with no recognized intent/entity. */
     public static Result start(Graph graph, Map<String, Object> context) {
+        return start(graph, context, null);
+    }
+
+    public static Result start(Graph graph, Map<String, Object> context, WebhookExecutor webhookExecutor) {
         Objects.requireNonNull(graph);
         var merged = new LinkedHashMap<String, Object>(graph.initialContext);
         try {
@@ -520,11 +588,15 @@ public final class LocalRuntime {
         var state = new State(null, Mode.WAITING, merged);
         Node first = graph.nodes.get(graph.start);
         if (!matches(first.condition(), Input.empty(), state.context())) return failure(state, "START_CONDITION_NOT_MET", first.id(), List.of(), List.of());
-        return run(graph, state, first.id(), Input.empty());
+        return run(graph, state, first.id(), Input.empty(), List.of(), webhookExecutor);
     }
 
     /** Processes one new input only when the previous state is waiting. */
     public static Result resume(Graph graph, State state, Input input) {
+        return resume(graph, state, input, null);
+    }
+
+    public static Result resume(Graph graph, State state, Input input, WebhookExecutor webhookExecutor) {
         Objects.requireNonNull(graph);
         Objects.requireNonNull(state);
         Objects.requireNonNull(input);
@@ -548,24 +620,20 @@ public final class LocalRuntime {
                 if (next == null) {
                     return new Result(new State(current.id(), Mode.FINISHED, workingState.context()), prefixOutputs, List.of(), List.of(), List.of());
                 }
-                return run(graph, workingState, next, input, prefixOutputs);
+                return run(graph, workingState, next, input, prefixOutputs, webhookExecutor);
             }
             String next = chooseWithOpenNodes(current, graph, input, workingState.context(), true);
-            if (next != null) return run(graph, workingState, next, input, List.of());
+            if (next != null) return run(graph, workingState, next, input, List.of(), webhookExecutor);
             if (current.children().isEmpty()) return new Result(new State(current.id(), Mode.FINISHED, workingState.context()), List.of(), List.of(), List.of());
             return failure(workingState, "NO_MATCHING_TRANSITION", current.id(), List.of(), List.of());
         }
         String next = chooseWithOpenNodes(current, graph, input, workingState.context(), false);
-        if (next != null) return run(graph, workingState, next, input, List.of());
+        if (next != null) return run(graph, workingState, next, input, List.of(), webhookExecutor);
         if (current.children().isEmpty()) return new Result(new State(current.id(), Mode.FINISHED, workingState.context()), List.of(), List.of(), List.of());
         return failure(workingState, "NO_MATCHING_TRANSITION", current.id(), List.of(), List.of());
     }
 
-    private static Result run(Graph graph, State original, String first, Input input) {
-        return run(graph, original, first, input, List.of());
-    }
-
-    private static Result run(Graph graph, State original, String first, Input input, List<Output> initialOutputs) {
+    private static Result run(Graph graph, State original, String first, Input input, List<Output> initialOutputs, WebhookExecutor webhookExecutor) {
         var context = new LinkedHashMap<>(original.context());
         var outputs = new ArrayList<Output>(initialOutputs);
         var visited = new ArrayList<String>();
@@ -576,7 +644,10 @@ public final class LocalRuntime {
             for (var entry : node.assignments().entrySet()) {
                 context.put(entry.getKey(), resolveAssignment(entry.getValue(), context, input.entityValues()));
             }
-            if (!node.text().isEmpty()) outputs.add(new Output(id, interpolate(node.text(), context, input.entityValues()), node.isGenerative()));
+            if (node.webhook() != null) {
+                executeWebhook(node.webhook(), context, input.entityValues(), webhookExecutor);
+            }
+            if (!node.text().isEmpty()) outputs.add(new Output(id, interpolate(node.text(), context, input.entityValues()), node.isGenerative(), node.generativeMaxTokens(), node.generativeLevel()));
             if (node.behavior() == Behavior.WAIT) return new Result(new State(id, Mode.WAITING, context), outputs, visited, List.of(), node.publicOptions());
             if (node.children().isEmpty()) return new Result(new State(id, Mode.FINISHED, context), outputs, visited, List.of(), List.of());
             String next = choose(node, graph, input, context);
@@ -584,6 +655,60 @@ public final class LocalRuntime {
             id = next;
         }
         return failure(new State(id, Mode.DIAGNOSTIC, context), "STEP_LIMIT_EXCEEDED", id, outputs, visited);
+    }
+
+    private static void executeWebhook(WebhookConfig config, Map<String, Object> context, Map<String, String> entityValues, WebhookExecutor executor) {
+        if (executor == null) {
+            if (config.statusVar() != null) context.put(config.statusVar(), 0);
+            return;
+        }
+        String resolvedUrl = interpolate(config.url(), context, entityValues);
+        var resolvedHeaders = new LinkedHashMap<String, String>();
+        for (var h : config.headers().entrySet()) {
+            resolvedHeaders.put(h.getKey(), interpolate(h.getValue(), context, entityValues));
+        }
+        String resolvedBody = config.body().isEmpty() ? "" : interpolate(config.body(), context, entityValues);
+        WebhookExecutor.Response resp = executor.execute(new WebhookExecutor.Request(config.method(), resolvedUrl, resolvedHeaders, resolvedBody));
+        if (config.statusVar() != null) {
+            context.put(config.statusVar(), resp.statusCode());
+        }
+        if (resp.body() == null || resp.body().isBlank() || config.mappings().isEmpty()) return;
+        try {
+            JsonNode root = WEBHOOK_JSON.readTree(resp.body());
+            for (WebhookMapping mapping : config.mappings()) {
+                Object extracted = extractJsonPath(root, mapping.jsonPath());
+                if (extracted != null) {
+                    context.put(mapping.targetVar(), extracted);
+                }
+            }
+        } catch (Exception ignored) {
+            // Resposta não é JSON válido; statusCode já foi gravado em statusVar.
+        }
+    }
+
+    private static Object extractJsonPath(JsonNode root, String path) {
+        JsonNode current = root;
+        for (String segment : path.split("\\.")) {
+            if (current == null || current.isNull() || current.isMissingNode()) return null;
+            String key = segment.strip();
+            if (key.isEmpty()) continue;
+            if (current.isArray()) {
+                try {
+                    int idx = Integer.parseInt(key);
+                    current = current.get(idx);
+                } catch (NumberFormatException ex) {
+                    return null;
+                }
+            } else {
+                current = current.get(key);
+            }
+        }
+        if (current == null || current.isNull() || current.isMissingNode()) return null;
+        if (current.isTextual()) return current.asString();
+        if (current.isBoolean()) return current.asBoolean();
+        if (current.isIntegralNumber()) return current.asLong();
+        if (current.isFloatingPointNumber()) return current.asDouble();
+        return current.toString();
     }
 
     private static Object resolveAssignment(Object value, Map<String, Object> context, Map<String, String> entityValues) {
