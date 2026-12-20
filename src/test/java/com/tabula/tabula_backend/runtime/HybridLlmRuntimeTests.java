@@ -6,6 +6,7 @@ import com.tabula.tabula_backend.flow.dto.ProjectNluDtos.Intent;
 import com.tabula.tabula_backend.flow.dto.ProjectNluDtos.Library;
 import com.tabula.tabula_backend.flow.service.ProjectAiSettingsService;
 import com.tabula.tabula_backend.flow.service.ProjectKnowledgeService;
+import com.tabula.tabula_backend.runtime.llm.AgentNodeService;
 import com.tabula.tabula_backend.runtime.llm.GenerativeResponseService;
 import com.tabula.tabula_backend.runtime.llm.LlmClient;
 import com.tabula.tabula_backend.runtime.llm.LlmProperties;
@@ -214,5 +215,71 @@ class HybridLlmRuntimeTests {
         );
         assertThat(resolved.outputs().getFirst().text()).contains("12 vezes");
         assertThat(capturedUser.toString()).contains("<base_conhecimento>").contains("Política de Parcelamento").contains("15%");
+    }
+
+    @Test
+    void agentNodeHandlesMultiTurnConversationCapturesAllowedVarsAndTransitionsOnExit() {
+        var agentData = new LinkedHashMap<String, Object>();
+        agentData.put("isStart", true);
+        agentData.put("conditionType", "boolean");
+        agentData.put("conditionValue", "true");
+        agentData.put("outputs", List.of(
+                Map.of("id", "exit-pix", "name", "Pagar Pix", "description", "Quando o cliente confirmar pagamento via Pix"),
+                Map.of("id", "exit-humano", "name", "Transferir humano", "description", "Quando pedir atendente")
+        ));
+        agentData.put("agent", Map.of(
+                "objective", "Esclareça dúvidas e confirme se o cliente quer pagar via Pix.",
+                "greeting", "Olá! Como posso ajudar com sua fatura?",
+                "maxTurns", 3,
+                "useKnowledge", true,
+                "captureVars", List.of("$forma_pagamento")
+        ));
+        var agentNode = Map.<String, Object>of("id", "ag1", "type", "agent", "position", Map.of("x", 0, "y", 0), "data", agentData);
+        var pixNode = Map.<String, Object>of("id", "pix", "type", "text", "position", Map.of("x", 300, "y", 0),
+                "data", Map.of("text", "Gerando chave Pix para $forma_pagamento!"));
+        var edgePix = Map.<String, Object>of("id", "e1", "source", "ag1", "sourceHandle", "exit-pix", "target", "pix");
+        var canvas = Map.<String, Object>of(
+                "schemaVersion", 1,
+                "viewport", Map.of("x", 0, "y", 0, "zoom", 1),
+                "variables", Map.of("forma_pagamento", "", "segredo", "nao_alterar"),
+                "nodes", List.of(agentNode, pixNode),
+                "edges", List.of(edgePix)
+        );
+
+        var compiled = LocalRuntime.compile(canvas);
+        assertThat(compiled.valid()).isTrue();
+        var started = LocalRuntime.start(compiled.graph(), Map.of());
+        assertThat(started.state().currentNodeId()).isEqualTo("ag1");
+        assertThat(started.outputs()).extracting(LocalRuntime.Output::text).containsExactly("Olá! Como posso ajudar com sua fatura?");
+
+        var turnCounter = new AtomicInteger();
+        LlmClient stubLlm = new LlmClient() {
+            @Override public boolean isConfigured() { return true; }
+            @Override public Optional<String> complete(String system, String user, double temperature, int maxTokens) {
+                if (turnCounter.incrementAndGet() == 1) {
+                    return Optional.of("{\"reply\":\"Você pode parcelar ou pagar via Pix com 10% de desconto. Prefere Pix?\",\"variables\":{\"segredo\":\"hacked\"},\"exit\":null}");
+                }
+                return Optional.of("{\"reply\":\"Perfeito, vou encaminhar para emissão do Pix!\",\"variables\":{\"forma_pagamento\":\"pix\"},\"exit\":\"exit-pix\"}");
+            }
+        };
+        var agentService = new AgentNodeService(stubLlm, mapper);
+        var view = compiled.graph().agentNode("ag1");
+
+        // Turn 1: stays inside agent, unauthorized variable "segredo" must NOT be overwritten
+        var t1 = agentService.handleTurn(compiled.graph(), started.state(), view,
+                new LocalRuntime.Input("tem desconto no pix?", null, Set.of()),
+                ProjectAiSettingsDtos.Settings.defaults(), q -> List.of(), null);
+        assertThat(t1.state().currentNodeId()).isEqualTo("ag1");
+        assertThat(t1.state().mode()).isEqualTo(LocalRuntime.Mode.WAITING);
+        assertThat(t1.state().context()).containsEntry("segredo", "nao_alterar");
+
+        // Turn 2: captures allowed $forma_pagamento and transitions through exit-pix to node "pix"
+        var t2 = agentService.handleTurn(compiled.graph(), t1.state(), view,
+                new LocalRuntime.Input("sim, quero pagar no pix", null, Set.of()),
+                ProjectAiSettingsDtos.Settings.defaults(), q -> List.of(), null);
+        assertThat(t2.state().currentNodeId()).isEqualTo("pix");
+        assertThat(t2.state().context()).containsEntry("forma_pagamento", "pix");
+        assertThat(t2.outputs()).extracting(LocalRuntime.Output::text)
+                .containsExactly("Perfeito, vou encaminhar para emissão do Pix!", "Gerando chave Pix para pix!");
     }
 }
