@@ -16,4 +16,16 @@ public final class ProjectNluDtos {
     public record Library(@NotNull @Size(max = 500) List<@Valid @NotNull Intent> intents,
                           @NotNull @Size(max = 500) List<@Valid @NotNull Entity> entities) {}
     public record Stored(long revision, Library library) {}
+    public record TestRequest(@NotBlank @Size(max = 2000) String text) {}
+    public record TestCandidate(String intent, double score) {}
+    public record TestMatchedEntity(String entity, String value, String matchedText) {}
+    public record TestResponse(
+            String intent,
+            Double confidence,
+            List<TestCandidate> candidates,
+            List<TestMatchedEntity> matchedEntities,
+            String provider,
+            boolean hybridLlmUsed,
+            long libraryRevision
+    ) {}
 }
