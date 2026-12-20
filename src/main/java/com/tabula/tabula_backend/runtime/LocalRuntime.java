@@ -334,30 +334,36 @@ public final class LocalRuntime {
                 if (!NAME.matcher(value).matches()) throw invalid("INVALID_CONDITION_IDENTIFIER", d.id());
                 yield new Condition("intent".equals(type) ? ConditionKind.INTENT : ConditionKind.ENTITY, value, null);
             }
-            case "validation" -> parseCompoundCondition(value, d.id());
+            case "validation" -> parseCompoundCondition(value, d.id(), 0);
             default -> throw invalid("UNSUPPORTED_CONDITION", d.id());
         };
     }
 
-    private static Condition parseCompoundCondition(String raw, String nodeId) {
+    private static final int MAX_CONDITION_LENGTH = 1000;
+    private static final int MAX_CONDITION_DEPTH = 16;
+
+    private static Condition parseCompoundCondition(String raw, String nodeId, int depth) {
+        if (depth > MAX_CONDITION_DEPTH || raw == null || raw.length() > MAX_CONDITION_LENGTH) {
+            throw invalid("UNSUPPORTED_CONDITION", nodeId);
+        }
         String trimmed = stripOuterParens(raw.strip());
         if (trimmed.isEmpty()) throw invalid("UNSUPPORTED_CONDITION", nodeId);
         List<String> orParts = splitTopLevel(trimmed, "||");
         if (orParts.size() > 1) {
             var list = new ArrayList<Condition>(orParts.size());
-            for (String part : orParts) list.add(parseCompoundCondition(part, nodeId));
+            for (String part : orParts) list.add(parseCompoundCondition(part, nodeId, depth + 1));
             return Condition.composite(ConditionKind.OR, list);
         }
         List<String> andParts = splitTopLevel(trimmed, "&&");
         if (andParts.size() > 1) {
             var list = new ArrayList<Condition>(andParts.size());
-            for (String part : andParts) list.add(parseCompoundCondition(part, nodeId));
+            for (String part : andParts) list.add(parseCompoundCondition(part, nodeId, depth + 1));
             return Condition.composite(ConditionKind.AND, list);
         }
         if (trimmed.startsWith("!") && !trimmed.startsWith("!=")) {
             String inner = trimmed.substring(1).strip();
             if (inner.startsWith("(") || inner.startsWith("#") || inner.startsWith("@") || inner.startsWith("!")) {
-                return Condition.composite(ConditionKind.NOT, List.of(parseCompoundCondition(inner, nodeId)));
+                return Condition.composite(ConditionKind.NOT, List.of(parseCompoundCondition(inner, nodeId, depth + 1)));
             }
         }
         if (trimmed.startsWith("#")) {

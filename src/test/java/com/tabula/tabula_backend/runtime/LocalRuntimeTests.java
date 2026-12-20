@@ -433,4 +433,13 @@ class LocalRuntimeTests {
         assertThat(resumed.state().currentNodeId()).isEqualTo("vipBoleto");
         assertThat(resumed.outputs()).extracting(Output::text).containsExactly("Boleto enviado!");
     }
+
+    @Test void rejectsExcessivelyNestedOrLongCompoundConditions() {
+        var root = start("root", "text");
+        String deep = "!".repeat(25) + "#intencao";
+        var bad = node("bad", "text", 200, 0, "validation", deep);
+        var compiled = LocalRuntime.compile(canvas(List.of(root, bad), List.of(edge("e1", "root", "bad", false))));
+        assertThat(compiled.valid()).isFalse();
+        assertThat(compiled.diagnostics()).extracting(Diagnostic::code).contains("UNSUPPORTED_CONDITION");
+    }
 }

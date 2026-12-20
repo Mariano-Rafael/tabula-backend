@@ -12,6 +12,7 @@ import java.util.*;
 final class ExpressionEvaluator {
     private static final int MAX_LENGTH = 2000;
     private static final int MAX_DEPTH = 48;
+    private static final int MAX_STRING_RESULT = 4096;
 
     private ExpressionEvaluator() {}
 
@@ -43,6 +44,9 @@ final class ExpressionEvaluator {
     }
 
     private static Object normalizeResult(Object value) {
+        if (value instanceof String s && s.length() > MAX_STRING_RESULT) {
+            throw new EvalAbort();
+        }
         if (value instanceof Double d) {
             if (!Double.isFinite(d)) throw new EvalAbort();
             if (d == Math.rint(d) && Math.abs(d) <= Long.MAX_VALUE / 2.0) {
@@ -263,9 +267,9 @@ final class ExpressionEvaluator {
                         left = a + b;
                     } else if (left instanceof Number || right instanceof Number) {
                         if (a != null && b != null) left = a + b;
-                        else left = toStr(left) + toStr(right);
+                        else left = checkedConcat(toStr(left), toStr(right));
                     } else {
-                        left = toStr(left) + toStr(right);
+                        left = checkedConcat(toStr(left), toStr(right));
                     }
                 } else {
                     left = toNumber(left) - toNumber(right);
@@ -378,13 +382,23 @@ final class ExpressionEvaluator {
                 case "includes" -> !args.isEmpty() && s.contains(toStr(args.getFirst()));
                 case "startsWith" -> !args.isEmpty() && s.startsWith(toStr(args.getFirst()));
                 case "endsWith" -> !args.isEmpty() && s.endsWith(toStr(args.getFirst()));
-                case "replace" -> args.size() >= 2 ? s.replace(toStr(args.get(0)), toStr(args.get(1))) : s;
+                case "replace" -> {
+                    if (args.size() < 2) yield s;
+                    String replaced = s.replace(toStr(args.get(0)), toStr(args.get(1)));
+                    if (replaced.length() > MAX_STRING_RESULT) throw new EvalAbort();
+                    yield replaced;
+                }
                 case "toFixed" -> {
                     int digits = args.isEmpty() ? 0 : Math.max(0, Math.min(6, (int) toNumber(args.getFirst())));
                     yield String.format(Locale.ROOT, "%." + digits + "f", toNumber(target));
                 }
                 default -> throw new EvalAbort();
             };
+        }
+
+        private static String checkedConcat(String a, String b) {
+            if (a.length() + b.length() > MAX_STRING_RESULT) throw new EvalAbort();
+            return a + b;
         }
 
         private static boolean toBool(Object v) {
