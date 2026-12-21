@@ -75,6 +75,22 @@ public class RuntimeSessionController {
                 .body(service.analytics(actor, projectId.toString(), flowId == null ? null : flowId.toString(), fromInstant, toInstant));
     }
 
+    @GetMapping(value = "/projects/{projectId}/runtime-transcripts.csv", produces = "text/csv; charset=UTF-8")
+    public ResponseEntity<byte[]> exportTranscriptsCsv(
+            @AuthenticationPrincipal AccountPrincipal actor, @PathVariable UUID projectId,
+            @RequestParam(required = false) UUID flowId,
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to) {
+        Instant fromInstant = parseInstant(from);
+        Instant toInstant = parseInstant(to);
+        String csv = service.exportTranscriptsCsv(actor, projectId.toString(), flowId == null ? null : flowId.toString(), fromInstant, toInstant);
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .contentType(MediaType.parseMediaType("text/csv; charset=UTF-8"))
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"transcricoes-" + projectId + ".csv\"")
+                .body(csv.getBytes(StandardCharsets.UTF_8));
+    }
+
     private static Instant parseInstant(String value) {
         if (value == null || value.isBlank()) return null;
         try { return Instant.parse(value.strip()); }

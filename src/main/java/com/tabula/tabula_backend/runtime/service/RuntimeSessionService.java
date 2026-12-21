@@ -32,6 +32,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @Service
@@ -183,8 +184,16 @@ public class RuntimeSessionService {
     public record Page<T>(List<T> items, int page, int size, long totalElements, long totalPages) {}
     public record IntentStat(String intent, long count, Double avgConfidence) {}
     public record EntityStat(String entity, long count) {}
+    public record NodeFallbackStat(String nodeId, String nodeLabel, long totalTurns, long fallbackTurns, double fallbackRate) {}
+    public record UnmatchedUtterance(String projectId, String text, long count, String lastNodeLabel, Double topScore, String suggestedIntent) {}
     public record Analytics(long totalSessions, long totalTurns, long recognizedTurns, long fallbackTurns,
-                            Double fallbackRate, Double avgConfidence, List<IntentStat> topIntents, List<EntityStat> topEntities) {}
+                            Double fallbackRate, Double avgConfidence, List<IntentStat> topIntents, List<EntityStat> topEntities,
+                            List<NodeFallbackStat> nodeFallbacks, List<UnmatchedUtterance> unmatchedUtterances) {
+        public Analytics(long totalSessions, long totalTurns, long recognizedTurns, long fallbackTurns,
+                         Double fallbackRate, Double avgConfidence, List<IntentStat> topIntents, List<EntityStat> topEntities) {
+            this(totalSessions, totalTurns, recognizedTurns, fallbackTurns, fallbackRate, avgConfidence, topIntents, topEntities, List.of(), List.of());
+        }
+    }
     private record Event(String snapshotHash, long revision, String text, Result result, Recognition recognition) {
         Event(String snapshotHash, long revision, String text, Result result) {
             this(snapshotHash, revision, text, result, null);
@@ -240,7 +249,7 @@ public class RuntimeSessionService {
         if (text == null || text.isBlank() || text.length() > 10000) throw error(HttpStatus.BAD_REQUEST, "RUNTIME_INVALID_TEXT");
         String requestHash = hash(json.writeValueAsString(List.of(expected, text)));
         Session preliminary = session(id, false);
-        authorize(actor, preliminary);
+        authorize(actor, preliminary, false);
         // Run NLU classification outside the SQL session lock so model inference never holds DB locks.
         boolean skipNlu = preliminary.closedRevision() != null
                 || preliminary.revision() != expected
@@ -330,7 +339,7 @@ public class RuntimeSessionService {
         long expected = revision(etag);
         String requestHash = hash("close:" + expected);
         Session preliminary = session(id, false);
-        authorize(actor, preliminary);
+        authorize(actor, preliminary, false);
         return tx.execute(status -> {
             portfolios.requireProjectOperation(actor, preliminary.project(), false);
             Session s = session(id, true);
@@ -364,7 +373,7 @@ public class RuntimeSessionService {
     public Page<Summary> list(AccountPrincipal actor, String project, int page, int size) {
         requireActor(actor);
         long offset = offset(page, size);
-        portfolios.requireProjectOperation(actor, project, false);
+        portfolios.requireProjectOperation(actor, project, true);
         long total = sql.queryForObject("SELECT COUNT(*) FROM runtime_sessions WHERE project_id=? AND created_by=?", Long.class, project, actor.id());
         var sessions = sql.query("SELECT * FROM runtime_sessions WHERE project_id=? AND created_by=? ORDER BY id LIMIT ? OFFSET ?",
                 (rs, n) -> row(rs), project, actor.id(), size, offset);
@@ -377,13 +386,11 @@ public class RuntimeSessionService {
         return new Page<>(items, page, size, total, pages(total, size));
     }
 
-    public Analytics analytics(AccountPrincipal actor, String project, String flowId, Instant from, Instant to) {
-        requireActor(actor);
-        portfolios.requireProjectOperation(actor, project, false);
+    private List<Session> querySessions(String project, String ownerId, String flowId, Instant from, Instant to) {
         var query = new StringBuilder("SELECT * FROM runtime_sessions WHERE project_id=? AND created_by=?");
         var params = new ArrayList<Object>();
         params.add(project);
-        params.add(actor.id());
+        params.add(ownerId);
         if (flowId != null && !flowId.isBlank()) {
             query.append(" AND flow_id=?");
             params.add(flowId);
@@ -397,7 +404,45 @@ public class RuntimeSessionService {
             params.add(java.sql.Timestamp.from(to));
         }
         query.append(" ORDER BY opened_at DESC LIMIT 500");
-        var sessions = sql.query(query.toString(), (rs, n) -> row(rs), params.toArray());
+        return sql.query(query.toString(), (rs, n) -> row(rs), params.toArray());
+    }
+
+    private Map<String, String> extractNodeLabels(Session s) {
+        var labels = new HashMap<String, String>();
+        try {
+            String raw = document(s, s.snapshotId(), s.snapshotHash());
+            JsonNode root = json.readTree(raw);
+            JsonNode nodes = root.path("nodes");
+            if (nodes.isArray()) {
+                for (JsonNode node : nodes) {
+                    String id = node.path("id").asString("");
+                    if (id.isBlank()) continue;
+                    String label = node.path("data").path("label").asString("").strip();
+                    labels.put(id, label.isBlank() ? id : label);
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Fall back to raw node IDs if the snapshot cannot be parsed
+        }
+        return labels;
+    }
+
+    private static final class UnmatchedAcc {
+        final String displayText;
+        long count;
+        String lastNodeLabel;
+        Double topScore;
+        String suggestedIntent;
+
+        UnmatchedAcc(String displayText) {
+            this.displayText = displayText;
+        }
+    }
+
+    public Analytics analytics(AccountPrincipal actor, String project, String flowId, Instant from, Instant to) {
+        requireActor(actor);
+        portfolios.requireProjectOperation(actor, project, true);
+        var sessions = querySessions(project, actor.id(), flowId, from, to);
 
         long totalTurns = 0;
         long recognizedTurns = 0;
@@ -408,21 +453,35 @@ public class RuntimeSessionService {
         var intentConfSums = new HashMap<String, Double>();
         var intentConfCounts = new HashMap<String, Long>();
         var entityCounts = new HashMap<String, Long>();
+        var nodeTotals = new HashMap<String, Long>();
+        var nodeFallbacksMap = new HashMap<String, Long>();
+        var nodeLabelsMap = new HashMap<String, String>();
+        var unmatchedMap = new HashMap<String, UnmatchedAcc>();
 
         for (Session s : sessions) {
-            var refs = sql.query("SELECT * FROM runtime_session_events WHERE session_id=? AND revision>1 AND revision<=? ORDER BY revision ASC",
+            var sessionNodeLabels = extractNodeLabels(s);
+            var refs = sql.query("SELECT * FROM runtime_session_events WHERE session_id=? AND revision<=? ORDER BY revision ASC",
                     (rs, n) -> ref(rs), s.id(), s.revision());
+            String activeNodeId = null;
             for (Ref ref : refs) {
                 if (s.closedRevision() != null && s.closedRevision() == ref.revision()) continue;
                 Event e = event(s, ref);
-                if (e.text() == null) continue;
-                totalTurns++;
-                Recognition rec = e.recognition();
-                if (rec == null) {
-                    fallbackTurns++;
+                String nextNodeId = e.result() != null && e.result().state() != null ? e.result().state().currentNodeId() : null;
+                if (e.text() == null) {
+                    activeNodeId = nextNodeId;
                     continue;
                 }
-                if (rec.intent() != null && !rec.intent().isBlank()) {
+                totalTurns++;
+                String nodeKey = activeNodeId != null && !activeNodeId.isBlank() ? activeNodeId : "__start__";
+                String nodeLabel = activeNodeId != null && !activeNodeId.isBlank()
+                        ? sessionNodeLabels.getOrDefault(activeNodeId, activeNodeId)
+                        : "Início do fluxo";
+                nodeLabelsMap.put(nodeKey, nodeLabel);
+                nodeTotals.merge(nodeKey, 1L, Long::sum);
+
+                Recognition rec = e.recognition();
+                boolean matched = rec != null && rec.intent() != null && !rec.intent().isBlank();
+                if (matched) {
                     recognizedTurns++;
                     intentCounts.merge(rec.intent(), 1L, Long::sum);
                     if (rec.confidence() != null && Double.isFinite(rec.confidence())) {
@@ -433,10 +492,28 @@ public class RuntimeSessionService {
                     }
                 } else {
                     fallbackTurns++;
+                    nodeFallbacksMap.merge(nodeKey, 1L, Long::sum);
+                    String stripped = e.text().strip();
+                    if (!stripped.isBlank()) {
+                        String normKey = stripped.toLowerCase(Locale.ROOT);
+                        var acc = unmatchedMap.computeIfAbsent(normKey, k -> new UnmatchedAcc(stripped));
+                        acc.count++;
+                        acc.lastNodeLabel = nodeLabel;
+                        if (rec != null && !rec.candidates().isEmpty()) {
+                            var top = rec.candidates().getFirst();
+                            if (acc.topScore == null || top.score() > acc.topScore) {
+                                acc.topScore = round4(top.score());
+                                acc.suggestedIntent = top.intent();
+                            }
+                        }
+                    }
                 }
-                for (String entity : rec.entities()) {
-                    entityCounts.merge(entity, 1L, Long::sum);
+                if (rec != null) {
+                    for (String entity : rec.entities()) {
+                        entityCounts.merge(entity, 1L, Long::sum);
+                    }
                 }
+                activeNodeId = nextNodeId;
             }
         }
 
@@ -456,7 +533,84 @@ public class RuntimeSessionService {
                 .limit(8)
                 .map(entry -> new EntityStat(entry.getKey(), entry.getValue()))
                 .toList();
-        return new Analytics(sessions.size(), totalTurns, recognizedTurns, fallbackTurns, fallbackRate, avgConfidence, topIntents, topEntities);
+        var nodeFallbacks = nodeFallbacksMap.entrySet().stream()
+                .filter(entry -> entry.getValue() > 0)
+                .map(entry -> {
+                    long fCount = entry.getValue();
+                    long tCount = nodeTotals.getOrDefault(entry.getKey(), fCount);
+                    double rate = tCount > 0 ? round4((double) fCount / tCount) : 0.0;
+                    return new NodeFallbackStat(entry.getKey(), nodeLabelsMap.getOrDefault(entry.getKey(), entry.getKey()), tCount, fCount, rate);
+                })
+                .sorted(Comparator.comparingLong(NodeFallbackStat::fallbackTurns).reversed()
+                        .thenComparing(Comparator.comparingDouble(NodeFallbackStat::fallbackRate).reversed())
+                        .thenComparing(NodeFallbackStat::nodeLabel))
+                .limit(8)
+                .toList();
+        var unmatchedUtterances = unmatchedMap.values().stream()
+                .sorted(Comparator.comparingLong((UnmatchedAcc a) -> a.count).reversed()
+                        .thenComparing(a -> a.displayText, String.CASE_INSENSITIVE_ORDER))
+                .limit(15)
+                .map(a -> new UnmatchedUtterance(project, a.displayText, a.count, a.lastNodeLabel, a.topScore, a.suggestedIntent))
+                .toList();
+        return new Analytics(sessions.size(), totalTurns, recognizedTurns, fallbackTurns, fallbackRate, avgConfidence,
+                topIntents, topEntities, nodeFallbacks, unmatchedUtterances);
+    }
+
+    public String exportTranscriptsCsv(AccountPrincipal actor, String project, String flowId, Instant from, Instant to) {
+        requireActor(actor);
+        portfolios.requireProjectOperation(actor, project, true);
+        var sessions = querySessions(project, actor.id(), flowId, from, to);
+        var sb = new StringBuilder("\uFEFF");
+        sb.append("sessao_id;projeto_id;fluxo_id;aberto_em;turno;mensagem_usuario;intencao;confianca;entidades;resposta_bot;no_atual;estado\r\n");
+        for (Session s : sessions) {
+            var sessionNodeLabels = extractNodeLabels(s);
+            var refs = sql.query("SELECT * FROM runtime_session_events WHERE session_id=? AND revision<=? ORDER BY revision ASC",
+                    (rs, n) -> ref(rs), s.id(), s.revision());
+            for (Ref ref : refs) {
+                if (s.closedRevision() != null && s.closedRevision() == ref.revision()) continue;
+                Event e = event(s, ref);
+                Recognition rec = e.recognition();
+                String intent = rec != null && rec.intent() != null ? rec.intent() : "";
+                String confidence = rec != null && rec.confidence() != null && Double.isFinite(rec.confidence())
+                        ? Math.round(rec.confidence() * 100.0) + "%" : "";
+                String entities = rec != null && !rec.entities().isEmpty()
+                        ? rec.entities().stream().sorted().reduce((a, b) -> a + ", " + b).orElse("") : "";
+                String botReply = e.result() != null && !e.result().outputs().isEmpty()
+                        ? e.result().outputs().stream().map(LocalRuntime.Output::text).filter(Objects::nonNull)
+                                .reduce((a, b) -> a + " | " + b).orElse("")
+                        : "";
+                String nodeId = e.result() != null && e.result().state() != null ? e.result().state().currentNodeId() : null;
+                String nodeLabel = nodeId != null ? sessionNodeLabels.getOrDefault(nodeId, nodeId) : "";
+                String mode = e.result() != null && e.result().state() != null && e.result().state().mode() != null
+                        ? e.result().state().mode().name() : "";
+                sb.append(csvCell(s.id())).append(';')
+                        .append(csvCell(s.project())).append(';')
+                        .append(csvCell(s.flow())).append(';')
+                        .append(csvCell(s.openedAt())).append(';')
+                        .append(ref.revision()).append(';')
+                        .append(csvCell(e.text())).append(';')
+                        .append(csvCell(intent)).append(';')
+                        .append(csvCell(confidence)).append(';')
+                        .append(csvCell(entities)).append(';')
+                        .append(csvCell(botReply)).append(';')
+                        .append(csvCell(nodeLabel)).append(';')
+                        .append(csvCell(mode)).append("\r\n");
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String csvCell(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String safe = raw.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ');
+        char first = safe.charAt(0);
+        if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t') {
+            safe = "'" + safe;
+        }
+        if (safe.indexOf(';') >= 0 || safe.indexOf('"') >= 0) {
+            return "\"" + safe.replace("\"", "\"\"") + "\"";
+        }
+        return safe;
     }
 
     private static double round4(double value) {
@@ -467,7 +621,7 @@ public class RuntimeSessionService {
         requireActor(actor);
         long offset = offset(page, size);
         Session s = session(id, false);
-        authorize(actor, s);
+        authorize(actor, s, true);
         snapshot(s);
         var refs = sql.query("SELECT * FROM runtime_session_events WHERE session_id=? AND revision<=? ORDER BY revision ASC LIMIT ? OFFSET ?",
                 (rs, n) -> ref(rs), id, s.revision(), size, offset);
@@ -487,7 +641,7 @@ public class RuntimeSessionService {
     public Detail get(AccountPrincipal actor, String id) {
         requireActor(actor);
         Session s = session(id, false);
-        authorize(actor, s);
+        authorize(actor, s, true);
         snapshot(s);
         var refs = sql.query("SELECT * FROM runtime_session_events WHERE session_id=? AND revision<=? ORDER BY revision DESC LIMIT 11",
                 (rs, n) -> ref(rs), id, s.revision());
@@ -524,7 +678,10 @@ public class RuntimeSessionService {
     private Event event(Session s, Ref ref) {
         String data = document(s, ref.documentId(), ref.documentHash());
         try {
-            Event event = json.readerFor(Event.class).with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS, DeserializationFeature.USE_BIG_INTEGER_FOR_INTS).readValue(data);
+            Event event = json.readerFor(Event.class)
+                    .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS, DeserializationFeature.USE_BIG_INTEGER_FOR_INTS)
+                    .without(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES, DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                    .readValue(data);
             boolean closing = s.closedRevision() != null && s.closedRevision() == ref.revision();
             long documentRevision = closing ? ref.revision() - 1 : ref.revision();
             if (event == null || event.result() == null || event.revision() != documentRevision || !s.snapshotHash().equals(event.snapshotHash())) {
@@ -551,8 +708,8 @@ public class RuntimeSessionService {
         if (!hash(raw).equals(digest)) throw error(HttpStatus.CONFLICT, "RUNTIME_INTEGRITY_ERROR");
         return raw;
     }
-    private void authorize(AccountPrincipal actor, Session s) {
-        portfolios.requireProjectOperation(actor, s.project(), false);
+    private void authorize(AccountPrincipal actor, Session s, boolean allowArchived) {
+        portfolios.requireProjectOperation(actor, s.project(), allowArchived);
         if (!actor.id().equals(s.owner())) throw error(HttpStatus.NOT_FOUND, "RUNTIME_SESSION_NOT_FOUND");
     }
     private Session session(String id, boolean lock) {
