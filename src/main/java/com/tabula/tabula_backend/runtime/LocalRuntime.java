@@ -706,7 +706,7 @@ public final class LocalRuntime {
         }
         var prefix = new ArrayList<Output>();
         if (agentReply != null && !agentReply.isBlank()) {
-            prefix.add(new Output(current.id(), agentReply.strip(), true));
+            prefix.add(new Output(current.id(), agentReply.strip(), false));
         }
         var working = new State(current.id(), Mode.WAITING, nextContext);
         Input effectiveInput = input == null ? Input.empty() : input;

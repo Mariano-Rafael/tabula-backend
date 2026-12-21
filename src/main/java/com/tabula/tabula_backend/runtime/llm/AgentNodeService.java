@@ -80,7 +80,7 @@ public class AgentNodeService {
         ctx.put("__agent_history", List.copyOf(history));
 
         var outputs = decision.reply().isBlank() ? List.<Output>of()
-                : List.of(new Output(agentNode.id(), decision.reply(), true));
+                : List.of(new Output(agentNode.id(), decision.reply(), false));
         return new Result(new State(agentNode.id(), Mode.WAITING, ctx), outputs, List.of(agentNode.id()), List.of(), List.of());
     }
 
