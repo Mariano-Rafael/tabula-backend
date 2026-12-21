@@ -257,13 +257,13 @@ public class RuntimeSessionService {
         String requestHash = hash(json.writeValueAsString(List.of(expected, text)));
         Session preliminary = session(id, false);
         authorize(actor, preliminary, false);
-        // Run NLU classification outside the SQL session lock so model inference never holds DB locks.
+        // Run NLU classification outside the SQL session lock only when the current turn can actually use NLU.
         boolean skipNlu = preliminary.closedRevision() != null
                 || preliminary.revision() != expected
                 || eventByKeyUnlocked(id, key).isPresent();
-        boolean optionChoice = !skipNlu && matchesOptionUnlocked(preliminary, text);
+        String bypassProvider = skipNlu ? null : nluBypassProviderUnlocked(preliminary, text);
         Recognition recognition = skipNlu ? null
-                : optionChoice ? Recognition.empty("option", 0)
+                : bypassProvider != null ? Recognition.empty(bypassProvider, 0)
                 : classifyOutsideLock(actor, preliminary.project(), text);
         return tx.execute(status -> {
             portfolios.requireProjectOperation(actor, preliminary.project(), false);
@@ -325,21 +325,25 @@ public class RuntimeSessionService {
         });
     }
 
-    private boolean matchesOptionUnlocked(Session s, String text) {
-        if (text == null || text.isBlank()) return false;
+    private String nluBypassProviderUnlocked(Session s, String text) {
+        if (text == null || text.isBlank()) return null;
         try {
             Event prev = event(s, eventAt(s.id(), s.revision()));
             if (prev.result() == null || prev.result().state() == null || prev.result().state().mode() != LocalRuntime.Mode.WAITING) {
-                return false;
+                return null;
             }
             String raw = snapshot(s);
             @SuppressWarnings("unchecked") var canvas = (Map<String, Object>) json.readerFor(Map.class)
                     .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS, DeserializationFeature.USE_BIG_INTEGER_FOR_INTS)
                     .readValue(raw);
             var compilation = LocalRuntime.compile(canvas);
-            return compilation.valid() && compilation.graph().matchesOptionOnNode(prev.result().state().currentNodeId(), text);
+            if (!compilation.valid()) return null;
+            String currentNodeId = prev.result().state().currentNodeId();
+            if (compilation.graph().matchesOptionOnNode(currentNodeId, text)) return "option";
+            if (!compilation.graph().requiresNluForTurn(currentNodeId, text)) return "direct";
+            return null;
         } catch (RuntimeException ignored) {
-            return false;
+            return null;
         }
     }
 
@@ -506,8 +510,8 @@ public class RuntimeSessionService {
                     continue;
                 }
                 Recognition rec = e.recognition();
-                if (rec != null && "option".equals(rec.provider())) {
-                    // Explicit option selection bypasses NLU; do not count as an NLU fallback.
+                if (rec != null && ("option".equals(rec.provider()) || "direct".equals(rec.provider()))) {
+                    // Explicit option selection or non-NLU node bypasses NLU; do not count as an NLU fallback.
                     activeNodeId = nextNodeId;
                     continue;
                 }

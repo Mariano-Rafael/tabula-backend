@@ -105,6 +105,36 @@ public final class LocalRuntime {
             Node node = nodes.get(nodeId);
             return node != null && node.isOptions() && matchOption(node.options(), text) != null;
         }
+
+        public boolean requiresNluForTurn(String nodeId, String text) {
+            if (nodeId == null) return false;
+            Node current = nodes.get(nodeId);
+            if (current == null) return false;
+            if (current.agent() != null) return false;
+            if (current.isOptions() && text != null && !text.isBlank() && matchOption(current.options(), text) != null) {
+                return false;
+            }
+            for (Edge edge : current.children()) {
+                if (edge.fallback()) continue;
+                Node child = nodes.get(edge.target());
+                if (child != null && usesNluCondition(child.condition())) return true;
+            }
+            for (String openId : openNodes) {
+                if (openId.equals(current.id())) continue;
+                Node openNode = nodes.get(openId);
+                if (openNode != null && usesNluCondition(openNode.condition())) return true;
+            }
+            return false;
+        }
+
+        private static boolean usesNluCondition(Condition condition) {
+            if (condition == null) return false;
+            if (condition.kind() == ConditionKind.INTENT || condition.kind() == ConditionKind.ENTITY) return true;
+            for (Condition child : condition.children()) {
+                if (usesNluCondition(child)) return true;
+            }
+            return false;
+        }
     }
     private enum Behavior { WAIT, ADVANCE }
     private enum ConditionKind { BOOLEAN, INTENT, ENTITY, REFERENCE, NOT_REFERENCE, COMPARE, AND, OR, NOT }

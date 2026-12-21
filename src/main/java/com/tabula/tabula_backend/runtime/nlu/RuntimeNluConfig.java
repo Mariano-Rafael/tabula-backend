@@ -33,7 +33,7 @@ public class RuntimeNluConfig {
             primary = new LexicalNluClassifier(lexicalThreshold, lexicalMinMargin);
         } else if ("onnx".equals(normalized)) {
             Path dir = Path.of(modelDir);
-            primary = new OnnxEmbeddingNluClassifier(
+            var onnx = new OnnxEmbeddingNluClassifier(
                     dir.resolve(modelFile),
                     dir.resolve(tokenizerFile),
                     queryPrefix,
@@ -41,6 +41,8 @@ public class RuntimeNluConfig {
                     onnxThreshold,
                     onnxMinMargin
             );
+            onnx.warmUpAsync();
+            primary = onnx;
         } else {
             throw new IllegalArgumentException("Provedor NLU desconhecido: " + provider);
         }

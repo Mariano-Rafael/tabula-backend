@@ -17,6 +17,8 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Embedded local ONNX Runtime embeddings classifier (for example, intfloat/multilingual-e5-small
@@ -26,7 +28,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * a single forward pass on the user's message.
  */
 public class OnnxEmbeddingNluClassifier implements NluClassifier, AutoCloseable {
+    private static final Logger log = LoggerFactory.getLogger(OnnxEmbeddingNluClassifier.class);
     private static final int MAX_CACHED_PROJECTS = 256;
+    private static final int MAX_CACHED_TEXT_VECTORS = 4096;
 
     private final Path modelPath;
     private final Path tokenizerPath;
@@ -38,6 +42,13 @@ public class OnnxEmbeddingNluClassifier implements NluClassifier, AutoCloseable 
     private final Object initLock = new Object();
     private volatile Engine engine;
     private final ConcurrentHashMap<String, CachedIndex> cache = new ConcurrentHashMap<>();
+    private final Map<String, float[]> textVectorCache = Collections.synchronizedMap(
+            new LinkedHashMap<>(256, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(Map.Entry<String, float[]> eldest) {
+                    return size() > MAX_CACHED_TEXT_VECTORS;
+                }
+            }
+    );
 
     private static final double MAX_EXAMPLE_WEIGHT = 0.55;
     private static final double CENTROID_WEIGHT = 0.45;
@@ -63,6 +74,23 @@ public class OnnxEmbeddingNluClassifier implements NluClassifier, AutoCloseable 
         this.minMargin = minMargin;
     }
 
+    public void warmUpAsync() {
+        if (!Files.isRegularFile(modelPath) || !Files.isRegularFile(tokenizerPath)) {
+            return;
+        }
+        Thread.ofPlatform().daemon(true).name("onnx-nlu-warmup").start(() -> {
+            long started = System.nanoTime();
+            try {
+                Engine active = ensureLoaded();
+                embed(active, queryPrefix + "ola");
+                long ms = (System.nanoTime() - started) / 1_000_000L;
+                log.info("ONNX NLU warmed up in {} ms ({})", ms, modelPath.getFileName());
+            } catch (RuntimeException ex) {
+                log.warn("ONNX NLU warm-up skipped: {}", ex.getMessage());
+            }
+        });
+    }
+
     @Override
     public String providerName() {
         return "onnx";
@@ -81,13 +109,20 @@ public class OnnxEmbeddingNluClassifier implements NluClassifier, AutoCloseable 
             return new Recognition(null, null, entityNames, matchedEntities, List.of(), providerName(), libraryRevision);
         }
 
+        // Fast path: exact normalized match against a single intent example (<1ms, skips ONNX inference).
+        String exactIntent = findUniqueExactMatch(library, normalizedInput);
+        if (exactIntent != null) {
+            return new Recognition(exactIntent, 1.0, entityNames, matchedEntities,
+                    List.of(new Candidate(exactIntent, 1.0)), providerName(), libraryRevision);
+        }
+
         Engine active = ensureLoaded();
         CachedIndex index = indexFor(active, projectId, library, libraryRevision);
         if (index.intents().isEmpty()) {
             return new Recognition(null, null, entityNames, matchedEntities, List.of(), providerName(), libraryRevision);
         }
 
-        float[] queryVector = embed(active, queryPrefix + text.strip());
+        float[] queryVector = embedCached(active, queryPrefix + text.strip());
         var candidates = new ArrayList<Candidate>(index.intents().size());
         for (IntentVectors entry : index.intents()) {
             double best = 0.0;
@@ -138,7 +173,7 @@ public class OnnxEmbeddingNluClassifier implements NluClassifier, AutoCloseable 
                 if (example == null || example.isBlank()) continue;
                 String norm = EntityMatcher.normalize(example);
                 if (norm.isEmpty()) continue;
-                vectors.add(embed(active, examplePrefix + example.strip()));
+                vectors.add(embedCached(active, examplePrefix + example.strip()));
                 norms.add(norm);
             }
             if (!vectors.isEmpty()) {
@@ -179,6 +214,32 @@ public class OnnxEmbeddingNluClassifier implements NluClassifier, AutoCloseable 
                 throw new NluUnavailableException("Não foi possível inicializar o motor ONNX de embeddings.", ex);
             }
         }
+    }
+
+    private static String findUniqueExactMatch(Library library, String normalizedInput) {
+        String matched = null;
+        for (Intent intent : library.intents()) {
+            if (intent == null || intent.examples() == null || intent.name() == null || intent.name().isBlank()) continue;
+            for (String example : intent.examples()) {
+                if (example == null || example.isBlank()) continue;
+                if (EntityMatcher.normalize(example).equals(normalizedInput)) {
+                    if (matched != null && !matched.equals(intent.name())) {
+                        return null; // Ambiguous exact match across multiple intents: fall through to ONNX.
+                    }
+                    matched = intent.name();
+                    break;
+                }
+            }
+        }
+        return matched;
+    }
+
+    private float[] embedCached(Engine active, String text) {
+        float[] cached = textVectorCache.get(text);
+        if (cached != null) return cached;
+        float[] computed = embed(active, text);
+        textVectorCache.put(text, computed);
+        return computed;
     }
 
     private float[] embed(Engine active, String text) {
