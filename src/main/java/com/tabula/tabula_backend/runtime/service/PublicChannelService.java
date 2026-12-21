@@ -34,6 +34,7 @@ import tools.jackson.databind.ObjectMapper;
 public class PublicChannelService {
     private static final int MAX_CHANNELS_PER_PROJECT = 30;
     private static final int MAX_PUBLIC_REQ_PER_MIN = 60;
+    private static final int MAX_STATE_JSON_BYTES = 512 * 1024;
     private static final long WINDOW_MS = 60_000L;
     private static final SecureRandom RNG = new SecureRandom();
 
@@ -145,6 +146,9 @@ public class PublicChannelService {
     }
 
     public ChannelRecord authenticateToken(String rawToken, String clientKey) {
+        String safeClient = (clientKey == null || clientKey.isBlank()) ? "unknown" : clientKey.strip();
+        // Enforce IP-based rate limit before hitting the database to block invalid-token brute force.
+        enforceRateLimit("ip:" + safeClient);
         if (rawToken == null || rawToken.isBlank() || !rawToken.startsWith("tbl_live_")) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Token de canal ausente ou inválido.");
         }
@@ -160,7 +164,7 @@ public class PublicChannelService {
                 ),
                 hash
         ).stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Token inválido ou revogado."));
-        enforceRateLimit(channel.id() + ":" + (clientKey == null ? "unknown" : clientKey));
+        enforceRateLimit(channel.id() + ":" + safeClient);
         return channel;
     }
 
@@ -174,7 +178,6 @@ public class PublicChannelService {
         return false;
     }
 
-    @Transactional
     public PublicChatResponse openSession(ChannelRecord channel) {
         var compiled = compileRaw(channel.canvasSnapshot());
         if (!compiled.valid()) {
@@ -187,14 +190,14 @@ public class PublicChannelService {
 
         String sessionId = UUID.randomUUID().toString();
         boolean closed = resolved.state().mode() != LocalRuntime.Mode.WAITING;
+        String serializedState = serializeStateBounded(resolved.state());
         sql.update(
                 "INSERT INTO public_channel_sessions (id, channel_id, project_id, state_json, closed) VALUES (?, ?, ?, ?, ?)",
-                sessionId, channel.id(), channel.projectId(), json.writeValueAsString(resolved.state()), closed
+                sessionId, channel.id(), channel.projectId(), serializedState, closed
         );
         return toResponse(sessionId, resolved, channel);
     }
 
-    @Transactional
     public PublicChatResponse sendMessage(ChannelRecord channel, String sessionId, String text) {
         var rows = sql.query(
                 "SELECT state_json, closed FROM public_channel_sessions WHERE id = ? AND channel_id = ?",
@@ -207,7 +210,8 @@ public class PublicChannelService {
         if (rows.getFirst().getValue()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Esta conversa já foi encerrada.");
         }
-        LocalRuntime.State prevState = json.readValue(rows.getFirst().getKey(), LocalRuntime.State.class);
+        String previousStateJson = rows.getFirst().getKey();
+        LocalRuntime.State prevState = json.readValue(previousStateJson, LocalRuntime.State.class);
         var compiled = compileRaw(channel.canvasSnapshot());
         if (!compiled.valid()) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "Fluxo publicado inválido.");
@@ -238,11 +242,23 @@ public class PublicChannelService {
         }
 
         boolean closed = resolved.state().mode() != LocalRuntime.Mode.WAITING;
-        sql.update(
-                "UPDATE public_channel_sessions SET state_json = ?, closed = ? WHERE id = ? AND channel_id = ?",
-                json.writeValueAsString(resolved.state()), closed, sessionId, channel.id()
+        String nextStateJson = serializeStateBounded(resolved.state());
+        int updated = sql.update(
+                "UPDATE public_channel_sessions SET state_json = ?, closed = ? WHERE id = ? AND channel_id = ? AND state_json = ?",
+                nextStateJson, closed, sessionId, channel.id(), previousStateJson
         );
+        if (updated == 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Mensagem concorrente detectada. Tente enviar novamente.");
+        }
         return toResponse(sessionId, resolved, channel);
+    }
+
+    private String serializeStateBounded(LocalRuntime.State state) {
+        String serialized = json.writeValueAsString(state);
+        if (serialized.getBytes(StandardCharsets.UTF_8).length > MAX_STATE_JSON_BYTES) {
+            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Estado da sessão excedeu o limite permitido.");
+        }
+        return serialized;
     }
 
     private NluClassifier.Recognition classifyPublic(ChannelRecord channel, String text, double minConfidence) {

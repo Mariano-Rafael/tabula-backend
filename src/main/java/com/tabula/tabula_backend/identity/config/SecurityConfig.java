@@ -1,6 +1,7 @@
 package com.tabula.tabula_backend.identity.config;
 
 import com.tabula.tabula_backend.identity.repository.UserRepository;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.*;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -10,6 +11,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.security.web.context.*;
+import org.springframework.security.web.util.matcher.RequestMatcher;
 
 @Configuration
 public class SecurityConfig {
@@ -25,7 +27,17 @@ public class SecurityConfig {
 
     @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http, SecurityContextRepository contexts,
-                                            UserRepository users) throws Exception {
+                                            UserRepository users,
+                                            @Value("${management.server.port:8081}") int managementPort) throws Exception {
+        RequestMatcher managementActuatorMatcher = request -> {
+            if (!"GET".equalsIgnoreCase(request.getMethod())) return false;
+            if (managementPort > 0 && request.getLocalPort() != managementPort) return false;
+            String uri = request.getRequestURI();
+            return "/actuator/health".equals(uri)
+                    || uri.startsWith("/actuator/health/")
+                    || "/actuator/prometheus".equals(uri)
+                    || "/actuator/info".equals(uri);
+        };
         http.formLogin(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .requestCache(AbstractHttpConfigurer::disable)
@@ -34,7 +46,7 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.OPTIONS, "/api/v1/public/**").permitAll()
                         .requestMatchers("/api/v1/public/chat/**").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**", "/actuator/prometheus", "/actuator/info").permitAll()
+                        .requestMatchers(managementActuatorMatcher).permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf", "/api/v1/auth/config").permitAll()
                         .requestMatchers(HttpMethod.POST,
                                 "/api/v1/auth/login",

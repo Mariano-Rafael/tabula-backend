@@ -15,6 +15,10 @@ import tools.jackson.databind.ObjectMapper;
 public class AgentNodeService {
     private static final int MAX_HISTORY_ENTRIES = 8;
     private static final int MAX_USER_CHARS = 1500;
+    private static final int MAX_CAPTURED_VAR_CHARS = 500;
+    private static final List<String> SENSITIVE_KEY_TOKENS = List.of(
+            "password", "senha", "secret", "token", "api_key", "apikey", "authorization", "cookie", "credential", "private_key"
+    );
     private static final String BASE_SYSTEM = """
             Você é um Agente de atendimento controlado dentro de um fluxo do Tabula.
             Conduza a conversa em português brasileiro de forma educada, objetiva e fiel ao objetivo do nó.
@@ -132,7 +136,11 @@ public class AgentNodeService {
             String key = entry.getKey() == null ? "" : entry.getKey().strip();
             if (key.startsWith("$")) key = key.substring(1);
             if (allowedSet.contains(key)) {
-                filtered.put(key, entry.getValue());
+                Object val = entry.getValue();
+                if (val instanceof String s && s.length() > MAX_CAPTURED_VAR_CHARS) {
+                    val = s.substring(0, MAX_CAPTURED_VAR_CHARS);
+                }
+                filtered.put(key, val);
             }
         }
         return filtered;
@@ -194,7 +202,7 @@ public class AgentNodeService {
         }
         var visibleCtx = new ArrayList<String>();
         for (var e : context.entrySet()) {
-            if (e.getKey().startsWith("__") || e.getValue() == null) continue;
+            if (e.getKey().startsWith("__") || e.getValue() == null || isSensitiveKey(e.getKey())) continue;
             visibleCtx.add("$" + e.getKey() + " = " + truncate(String.valueOf(e.getValue()), 300));
             if (visibleCtx.size() >= 20) break;
         }
@@ -221,6 +229,15 @@ public class AgentNodeService {
         int base = configured != null ? configured
                 : (projectSettings != null && projectSettings.defaultMaxTokens() != null ? projectSettings.defaultMaxTokens() : 1024);
         return Math.max(64, Math.min(4096, base));
+    }
+
+    private static boolean isSensitiveKey(String key) {
+        if (key == null) return false;
+        String lower = key.toLowerCase(Locale.ROOT);
+        for (String token : SENSITIVE_KEY_TOKENS) {
+            if (lower.contains(token)) return true;
+        }
+        return false;
     }
 
     private static String truncate(String value, int max) {
