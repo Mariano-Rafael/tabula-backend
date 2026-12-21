@@ -103,7 +103,7 @@ public final class LocalRuntime {
         public boolean matchesOptionOnNode(String nodeId, String text) {
             if (nodeId == null || text == null || text.isBlank()) return false;
             Node node = nodes.get(nodeId);
-            return node != null && node.isOptions() && matchOption(node.options(), text) != null;
+            return node != null && node.isOptions() && matchOption(node.selectableOptions(), text) != null;
         }
 
         public boolean requiresNluForTurn(String nodeId, String text) {
@@ -111,7 +111,7 @@ public final class LocalRuntime {
             Node current = nodes.get(nodeId);
             if (current == null) return false;
             if (current.agent() != null) return false;
-            if (current.isOptions() && text != null && !text.isBlank() && matchOption(current.options(), text) != null) {
+            if (current.isOptions() && text != null && !text.isBlank() && matchOption(current.selectableOptions(), text) != null) {
                 return false;
             }
             for (Edge edge : current.children()) {
@@ -159,9 +159,28 @@ public final class LocalRuntime {
     private record WebhookConfig(String method, String url, Map<String, String> headers, String body, String statusVar, List<WebhookMapping> mappings) {}
     private record Node(String id, boolean isOptions, boolean isOpen, boolean isGenerative, Integer generativeMaxTokens, String generativeLevel, Behavior behavior, String text, Condition condition, Map<String, Object> assignments,
                         Position absolute, List<Edge> children, List<NodeOption> options, WebhookConfig webhook, AgentConfig agent, ReaskConfig reask) {
-        List<Option> publicOptions() {
+        List<NodeOption> selectableOptions() {
             if (!isOptions || options.isEmpty()) return List.of();
-            return options.stream().map(opt -> new Option(opt.id(), opt.label())).toList();
+            return options.stream()
+                    .filter(opt -> !isFallbackOnlyOption(opt))
+                    .toList();
+        }
+
+        private boolean isFallbackOnlyOption(NodeOption opt) {
+            if ("fallback".equals(normalizeOptionText(opt.label()))) return true;
+            boolean hasFallback = false;
+            boolean hasNormal = false;
+            for (Edge edge : children) {
+                if (opt.id().equals(edge.sourceHandle())) {
+                    if (edge.fallback()) hasFallback = true;
+                    else hasNormal = true;
+                }
+            }
+            return hasFallback && !hasNormal;
+        }
+
+        List<Option> publicOptions() {
+            return selectableOptions().stream().map(opt -> new Option(opt.id(), opt.label())).toList();
         }
     }
     private record Draft(String id, String type, Map<?, ?> data, String parent, Position position) {}
@@ -717,7 +736,7 @@ public final class LocalRuntime {
         if (!input.entityValues().isEmpty()) baseContext.putAll(input.entityValues());
         Node current = graph.nodes.get(state.currentNodeId());
         if (current.isOptions()) {
-            NodeOption chosen = matchOption(current.options(), input.text());
+            NodeOption chosen = matchOption(current.selectableOptions(), input.text());
             if (chosen != null) {
                 baseContext.remove("__reask_count");
                 var workingState = new State(state.currentNodeId(), state.mode(), baseContext);
