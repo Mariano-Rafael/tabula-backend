@@ -99,6 +99,12 @@ public final class LocalRuntime {
                     .toList();
             return new AgentNodeView(node.id(), node.agent(), exits);
         }
+
+        public boolean matchesOptionOnNode(String nodeId, String text) {
+            if (nodeId == null || text == null || text.isBlank()) return false;
+            Node node = nodes.get(nodeId);
+            return node != null && node.isOptions() && matchOption(node.options(), text) != null;
+        }
     }
     private enum Behavior { WAIT, ADVANCE }
     private enum ConditionKind { BOOLEAN, INTENT, ENTITY, REFERENCE, NOT_REFERENCE, COMPARE, AND, OR, NOT }
@@ -118,10 +124,11 @@ public final class LocalRuntime {
     private record Edge(String target, String sourceHandle, boolean fallback) {}
     private record Position(double x, double y) {}
     private record NodeOption(String id, String label, String response) {}
+    private record ReaskConfig(String message, int maxRetries) {}
     private record WebhookMapping(String jsonPath, String targetVar) {}
     private record WebhookConfig(String method, String url, Map<String, String> headers, String body, String statusVar, List<WebhookMapping> mappings) {}
     private record Node(String id, boolean isOptions, boolean isOpen, boolean isGenerative, Integer generativeMaxTokens, String generativeLevel, Behavior behavior, String text, Condition condition, Map<String, Object> assignments,
-                        Position absolute, List<Edge> children, List<NodeOption> options, WebhookConfig webhook, AgentConfig agent) {
+                        Position absolute, List<Edge> children, List<NodeOption> options, WebhookConfig webhook, AgentConfig agent, ReaskConfig reask) {
         List<Option> publicOptions() {
             if (!isOptions || options.isEmpty()) return List.of();
             return options.stream().map(opt -> new Option(opt.id(), opt.label())).toList();
@@ -255,7 +262,8 @@ public final class LocalRuntime {
             Behavior behavior = behavior(d);
             WebhookConfig webhook = "webhook".equals(d.type()) ? parseWebhook(d) : null;
             AgentConfig agent = "agent".equals(d.type()) ? parseAgent(d) : null;
-            nodes.put(d.id(), new Node(d.id(), "options".equals(d.type()), isOpen, isGenerative, generativeMaxTokens, generativeLevel, behavior, text, condition, assignments(d), positions.get(d.id()), List.copyOf(children), parsedOptions, webhook, agent));
+            ReaskConfig reask = parseReask(d);
+            nodes.put(d.id(), new Node(d.id(), "options".equals(d.type()), isOpen, isGenerative, generativeMaxTokens, generativeLevel, behavior, text, condition, assignments(d), positions.get(d.id()), List.copyOf(children), parsedOptions, webhook, agent, reask));
         }
         if (start == null) throw invalid("START_NODE_REQUIRED", null);
         var openNodes = nodes.values().stream()
@@ -338,6 +346,19 @@ public final class LocalRuntime {
             if (handle.equals(item.get("id"))) return;
         }
         throw invalid("SOURCE_HANDLE_NOT_FOUND", edgeId);
+    }
+
+    private static ReaskConfig parseReask(Draft d) {
+        Object rawMsg = d.data().get("reaskMessage");
+        if (!(rawMsg instanceof String msg) || msg.isBlank()) return null;
+        String trimmed = msg.strip();
+        if (trimmed.length() > 4000) trimmed = trimmed.substring(0, 4000);
+        int maxRetries = 2;
+        Object rawRetries = d.data().get("reaskMaxRetries");
+        if (rawRetries instanceof Number n) {
+            maxRetries = Math.max(1, Math.min(5, n.intValue()));
+        }
+        return new ReaskConfig(trimmed, maxRetries);
     }
 
     private static Behavior behavior(Draft d) {
@@ -664,11 +685,12 @@ public final class LocalRuntime {
         var baseContext = new LinkedHashMap<>(state.context());
         if (input.text() != null) baseContext.put("input", input.text());
         if (!input.entityValues().isEmpty()) baseContext.putAll(input.entityValues());
-        var workingState = new State(state.currentNodeId(), state.mode(), baseContext);
-        Node current = graph.nodes.get(workingState.currentNodeId());
+        Node current = graph.nodes.get(state.currentNodeId());
         if (current.isOptions()) {
             NodeOption chosen = matchOption(current.options(), input.text());
             if (chosen != null) {
+                baseContext.remove("__reask_count");
+                var workingState = new State(state.currentNodeId(), state.mode(), baseContext);
                 var prefixOutputs = new ArrayList<Output>();
                 if (!chosen.response().isEmpty()) {
                     prefixOutputs.add(new Output(current.id(), interpolate(chosen.response(), workingState.context(), input.entityValues())));
@@ -679,15 +701,42 @@ public final class LocalRuntime {
                 }
                 return run(graph, workingState, next, input, prefixOutputs, webhookExecutor);
             }
-            String next = chooseWithOpenNodes(current, graph, input, workingState.context(), true);
-            if (next != null) return run(graph, workingState, next, input, List.of(), webhookExecutor);
+            String directNext = chooseDirectOrConditionalOpen(current, graph, input, baseContext, true);
+            if (directNext != null) {
+                baseContext.remove("__reask_count");
+                return run(graph, new State(state.currentNodeId(), state.mode(), baseContext), directNext, input, List.of(), webhookExecutor);
+            }
+            Result reaskResult = tryReask(current, baseContext, input);
+            if (reaskResult != null) return reaskResult;
+            baseContext.remove("__reask_count");
+            var workingState = new State(state.currentNodeId(), state.mode(), baseContext);
+            String fallbackNext = chooseFallbackOrGlobalOpen(current, graph);
+            if (fallbackNext != null) return run(graph, workingState, fallbackNext, input, List.of(), webhookExecutor);
             if (current.children().isEmpty()) return new Result(new State(current.id(), Mode.FINISHED, workingState.context()), List.of(), List.of(), List.of());
             return failure(workingState, "NO_MATCHING_TRANSITION", current.id(), List.of(), List.of());
         }
-        String next = chooseWithOpenNodes(current, graph, input, workingState.context(), false);
-        if (next != null) return run(graph, workingState, next, input, List.of(), webhookExecutor);
+        String directNext = chooseDirectOrConditionalOpen(current, graph, input, baseContext, false);
+        if (directNext != null) {
+            baseContext.remove("__reask_count");
+            return run(graph, new State(state.currentNodeId(), state.mode(), baseContext), directNext, input, List.of(), webhookExecutor);
+        }
+        Result reaskResult = tryReask(current, baseContext, input);
+        if (reaskResult != null) return reaskResult;
+        baseContext.remove("__reask_count");
+        var workingState = new State(state.currentNodeId(), state.mode(), baseContext);
+        String fallbackNext = chooseFallbackOrGlobalOpen(current, graph);
+        if (fallbackNext != null) return run(graph, workingState, fallbackNext, input, List.of(), webhookExecutor);
         if (current.children().isEmpty()) return new Result(new State(current.id(), Mode.FINISHED, workingState.context()), List.of(), List.of(), List.of());
         return failure(workingState, "NO_MATCHING_TRANSITION", current.id(), List.of(), List.of());
+    }
+
+    private static Result tryReask(Node current, Map<String, Object> context, Input input) {
+        if (current.reask() == null) return null;
+        int attempts = context.get("__reask_count") instanceof Number n ? n.intValue() : 0;
+        if (attempts >= current.reask().maxRetries()) return null;
+        context.put("__reask_count", attempts + 1);
+        var reaskOutput = new Output(current.id(), interpolate(current.reask().message(), context, input.entityValues()), false);
+        return new Result(new State(current.id(), Mode.WAITING, context), List.of(reaskOutput), List.of(current.id()), List.of(), current.publicOptions());
     }
 
     public static Result advanceFromAgent(Graph graph, State state, String chosenExitId, String agentReply,
@@ -976,18 +1025,13 @@ public final class LocalRuntime {
         return directTarget;
     }
 
-    private static String chooseWithOpenNodes(Node parent, Graph graph, Input input, Map<String, Object> context, boolean skipOptionBooleanEdges) {
-        // 1. Direct non-fallback children of the current node.
+    private static String chooseDirectOrConditionalOpen(Node parent, Graph graph, Input input, Map<String, Object> context, boolean skipOptionBooleanEdges) {
         var optionIds = skipOptionBooleanEdges ? new HashSet<String>() : Set.<String>of();
         if (skipOptionBooleanEdges) {
             for (NodeOption opt : parent.options()) optionIds.add(opt.id());
         }
-        String fallback = null;
         for (Edge edge : parent.children()) {
-            if (edge.fallback()) {
-                fallback = edge.target();
-                continue;
-            }
+            if (edge.fallback()) continue;
             Condition cond = graph.nodes.get(edge.target()).condition();
             if (cond == null) continue;
             if (skipOptionBooleanEdges && edge.sourceHandle() != null && optionIds.contains(edge.sourceHandle()) && cond.kind() == ConditionKind.BOOLEAN) {
@@ -995,21 +1039,30 @@ public final class LocalRuntime {
             }
             if (matches(cond, input, context)) return edge.target();
         }
-        // 2. Conditional open nodes (accessible from anywhere in the flow, before local fallback).
-        String unconditionalOpen = null;
         for (String openId : graph.openNodes) {
             if (openId.equals(parent.id())) continue;
             Node openNode = graph.nodes.get(openId);
-            if (openNode.condition() == null) {
-                if (unconditionalOpen == null) unconditionalOpen = openId;
-            } else if (matches(openNode.condition(), input, context)) {
+            if (openNode.condition() != null && matches(openNode.condition(), input, context)) {
                 return openId;
             }
         }
-        // 3. Local fallback edge of the current node.
-        if (fallback != null) return fallback;
-        // 4. Unconditional open node (global catch-all) if no local fallback exists.
-        return unconditionalOpen;
+        return null;
+    }
+
+    private static String chooseFallbackOrGlobalOpen(Node parent, Graph graph) {
+        for (Edge edge : parent.children()) {
+            if (edge.fallback()) return edge.target();
+        }
+        for (String openId : graph.openNodes) {
+            if (openId.equals(parent.id())) continue;
+            if (graph.nodes.get(openId).condition() == null) return openId;
+        }
+        return null;
+    }
+
+    private static String chooseWithOpenNodes(Node parent, Graph graph, Input input, Map<String, Object> context, boolean skipOptionBooleanEdges) {
+        String direct = chooseDirectOrConditionalOpen(parent, graph, input, context, skipOptionBooleanEdges);
+        return direct != null ? direct : chooseFallbackOrGlobalOpen(parent, graph);
     }
 
     private static String choose(Node parent, Graph graph, Input input, Map<String, Object> context) {

@@ -261,7 +261,10 @@ public class RuntimeSessionService {
         boolean skipNlu = preliminary.closedRevision() != null
                 || preliminary.revision() != expected
                 || eventByKeyUnlocked(id, key).isPresent();
-        Recognition recognition = skipNlu ? null : classifyOutsideLock(actor, preliminary.project(), text);
+        boolean optionChoice = !skipNlu && matchesOptionUnlocked(preliminary, text);
+        Recognition recognition = skipNlu ? null
+                : optionChoice ? Recognition.empty("option", 0)
+                : classifyOutsideLock(actor, preliminary.project(), text);
         return tx.execute(status -> {
             portfolios.requireProjectOperation(actor, preliminary.project(), false);
             Session s = session(id, true);
@@ -320,6 +323,24 @@ public class RuntimeSessionService {
             sql.update("UPDATE runtime_sessions SET revision=? WHERE id=?", next, id);
             return view(s, next, result, effective);
         });
+    }
+
+    private boolean matchesOptionUnlocked(Session s, String text) {
+        if (text == null || text.isBlank()) return false;
+        try {
+            Event prev = event(s, eventAt(s.id(), s.revision()));
+            if (prev.result() == null || prev.result().state() == null || prev.result().state().mode() != LocalRuntime.Mode.WAITING) {
+                return false;
+            }
+            String raw = snapshot(s);
+            @SuppressWarnings("unchecked") var canvas = (Map<String, Object>) json.readerFor(Map.class)
+                    .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS, DeserializationFeature.USE_BIG_INTEGER_FOR_INTS)
+                    .readValue(raw);
+            var compilation = LocalRuntime.compile(canvas);
+            return compilation.valid() && compilation.graph().matchesOptionOnNode(prev.result().state().currentNodeId(), text);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
 
     private Recognition classifyOutsideLock(AccountPrincipal actor, String projectId, String text) {
@@ -484,6 +505,12 @@ public class RuntimeSessionService {
                     activeNodeId = nextNodeId;
                     continue;
                 }
+                Recognition rec = e.recognition();
+                if (rec != null && "option".equals(rec.provider())) {
+                    // Explicit option selection bypasses NLU; do not count as an NLU fallback.
+                    activeNodeId = nextNodeId;
+                    continue;
+                }
                 totalTurns++;
                 String nodeKey = activeNodeId != null && !activeNodeId.isBlank() ? activeNodeId : "__start__";
                 String nodeLabel = activeNodeId != null && !activeNodeId.isBlank()
@@ -491,8 +518,6 @@ public class RuntimeSessionService {
                         : "Início do fluxo";
                 nodeLabelsMap.put(nodeKey, nodeLabel);
                 nodeTotals.merge(nodeKey, 1L, Long::sum);
-
-                Recognition rec = e.recognition();
                 boolean matched = rec != null && rec.intent() != null && !rec.intent().isBlank();
                 if (matched) {
                     recognizedTurns++;

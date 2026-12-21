@@ -561,4 +561,64 @@ class LocalRuntimeTests {
         assertThat(chainResult.state().mode()).isEqualTo(Mode.DIAGNOSTIC);
         assertThat(chainResult.diagnostics()).extracting(Diagnostic::code).containsExactly("WEBHOOK_LIMIT_EXCEEDED");
     }
+
+    @Test void reaskRepeatsUpToLimitThenFallsBackAndMatchesOptionDirectly() {
+        var root = start("root", "options");
+        data(root).put("text", "Olá, estou falando com $nomeCompleto?");
+        data(root).put("reaskMessage", "Não entendi. Gostaria de falar com $nomeCompleto, é você?");
+        data(root).put("reaskMaxRetries", 2);
+        data(root).put("outputs", List.of(
+                Map.of("id", "opt-sim", "name", "Sim"),
+                Map.of("id", "opt-nao", "name", "Não")
+        ));
+        var simNode = node("sim", "text", 200, 0, "boolean", "true");
+        data(simNode).put("text", "Ótimo, vamos seguir!");
+        var naoNode = node("nao", "text", 200, 100, "boolean", "true");
+        data(naoNode).put("text", "Ok, pode desconsiderar.");
+        var fbNode = node("fb", "text", 200, 200, "boolean", "true");
+        data(fbNode).put("text", "Encerrando por tentativas excedidas.");
+
+        var eSim = new LinkedHashMap<>(edge("e-sim", "root", "sim", false));
+        eSim.put("sourceHandle", "opt-sim");
+        var eNao = new LinkedHashMap<>(edge("e-nao", "root", "nao", false));
+        eNao.put("sourceHandle", "opt-nao");
+        var eFb = edge("e-fb", "root", "fb", true);
+
+        var doc = new LinkedHashMap<>(canvas(List.of(root, simNode, naoNode, fbNode), List.of(eSim, eNao, eFb)));
+        doc.put("variables", Map.of("nomeCompleto", "Maria"));
+        var compiled = LocalRuntime.compile(doc);
+        assertThat(compiled.valid()).isTrue();
+
+        // Direct option match helper skips NLU for "Não" / "sim"
+        assertThat(compiled.graph().matchesOptionOnNode("root", "Não")).isTrue();
+        assertThat(compiled.graph().matchesOptionOnNode("root", "sim")).isTrue();
+        assertThat(compiled.graph().matchesOptionOnNode("root", "qualquer coisa")).isFalse();
+
+        var started = LocalRuntime.start(compiled.graph(), Map.of());
+        assertThat(started.state().currentNodeId()).isEqualTo("root");
+        assertThat(started.options()).hasSize(2);
+
+        // 1st unrecognized turn -> re-ask #1, stays on root with options
+        var r1 = LocalRuntime.resume(compiled.graph(), started.state(), new Input("como assim?", null, Set.of()));
+        assertThat(r1.state().mode()).isEqualTo(Mode.WAITING);
+        assertThat(r1.state().currentNodeId()).isEqualTo("root");
+        assertThat(r1.outputs()).extracting(Output::text).containsExactly("Não entendi. Gostaria de falar com Maria, é você?");
+        assertThat(r1.options()).hasSize(2);
+
+        // 2nd unrecognized turn -> re-ask #2, still on root
+        var r2 = LocalRuntime.resume(compiled.graph(), r1.state(), new Input("nao sei", null, Set.of()));
+        assertThat(r2.state().mode()).isEqualTo(Mode.WAITING);
+        assertThat(r2.state().currentNodeId()).isEqualTo("root");
+
+        // 3rd unrecognized turn -> retries exhausted -> follows Fallback edge
+        var r3 = LocalRuntime.resume(compiled.graph(), r2.state(), new Input("hein", null, Set.of()));
+        assertThat(r3.state().currentNodeId()).isEqualTo("fb");
+        assertThat(r3.outputs()).extracting(Output::text).containsExactly("Encerrando por tentativas excedidas.");
+
+        // Valid option click after 1st re-ask -> clears counter and follows "Não"
+        var validAfterReask = LocalRuntime.resume(compiled.graph(), r1.state(), new Input("Não", null, Set.of()));
+        assertThat(validAfterReask.state().currentNodeId()).isEqualTo("nao");
+        assertThat(validAfterReask.outputs()).extracting(Output::text).containsExactly("Ok, pode desconsiderar.");
+        assertThat(validAfterReask.state().context()).doesNotContainKey("__reask_count");
+    }
 }

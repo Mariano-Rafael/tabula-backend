@@ -218,7 +218,9 @@ public class PublicChannelService {
         }
 
         var settings = aiSettings == null ? ProjectAiSettingsDtos.Settings.defaults() : aiSettings.readInternal(channel.projectId());
-        NluClassifier.Recognition rec = classifyPublic(channel, text, settings.nluMinConfidence());
+        NluClassifier.Recognition rec = compiled.graph().matchesOptionOnNode(prevState.currentNodeId(), text)
+                ? NluClassifier.Recognition.empty("option", 0)
+                : classifyPublic(channel, text, settings.nluMinConfidence());
         var entityValues = new LinkedHashMap<String, String>();
         for (var matched : rec.matchedEntities()) {
             entityValues.putIfAbsent(matched.entity(), matched.value());
