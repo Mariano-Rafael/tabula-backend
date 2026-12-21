@@ -1,5 +1,6 @@
 package com.tabula.tabula_backend.runtime.llm;
 
+import com.tabula.tabula_backend.runtime.observability.TabulaMetrics;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -12,6 +13,7 @@ import java.util.Map;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -23,6 +25,12 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
     private final LlmProperties properties;
     private final ObjectMapper mapper;
     private final HttpClient http;
+    private TabulaMetrics metrics;
+
+    @Autowired(required = false)
+    public void setMetrics(TabulaMetrics metrics) {
+        this.metrics = metrics;
+    }
 
     public OpenAiCompatibleLlmClient(LlmProperties properties, ObjectMapper mapper) {
         this.properties = properties;
@@ -42,6 +50,8 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         if (!isConfigured()) {
             return Optional.empty();
         }
+        long startedAt = System.nanoTime();
+        String status = "error";
         try {
             var payload = new LinkedHashMap<String, Object>();
             payload.put("model", properties.getModel());
@@ -64,6 +74,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
 
             HttpResponse<String> response = http.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                status = "http_error";
                 log.warn("LLM request failed with status {} (model={})", response.statusCode(), properties.getModel());
                 return Optional.empty();
             }
@@ -72,6 +83,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
             JsonNode choice = root.path("choices").path(0);
             JsonNode content = choice.path("message").path("content");
             if (content.isMissingNode() || content.isNull()) {
+                status = "empty";
                 log.warn("LLM returned empty content (finish_reason={}, model={})",
                         choice.path("finish_reason").asString("unknown"), properties.getModel());
                 return Optional.empty();
@@ -80,14 +92,21 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
             // Strip optional <think>...</think> blocks from reasoning models (e.g. Qwen3).
             text = text.replaceAll("(?s)<think>.*?</think>", "").strip();
             if (text.isBlank()) {
+                status = "empty";
                 log.warn("LLM returned blank content after stripping think tags (finish_reason={}, model={})",
                         choice.path("finish_reason").asString("unknown"), properties.getModel());
                 return Optional.empty();
             }
+            status = "ok";
             return Optional.of(text);
         } catch (Exception ex) {
+            status = "error";
             log.warn("LLM request error (model={}): {}", properties.getModel(), ex.getMessage());
             return Optional.empty();
+        } finally {
+            if (metrics != null) {
+                metrics.recordLlmCall(properties.getModel(), status, System.nanoTime() - startedAt);
+            }
         }
     }
 }

@@ -14,6 +14,7 @@ import com.tabula.tabula_backend.runtime.LocalRuntime;
 import com.tabula.tabula_backend.runtime.LocalRuntime.Result;
 import com.tabula.tabula_backend.runtime.llm.AgentNodeService;
 import com.tabula.tabula_backend.runtime.llm.GenerativeResponseService;
+import com.tabula.tabula_backend.runtime.observability.TabulaMetrics;
 import com.tabula.tabula_backend.runtime.webhook.WebhookExecutor;
 import com.tabula.tabula_backend.runtime.nlu.LexicalNluClassifier;
 import com.tabula.tabula_backend.runtime.nlu.NluClassifier;
@@ -52,6 +53,12 @@ public class RuntimeSessionService {
     private final ProjectAiSettingsService aiSettings;
     private final ProjectKnowledgeService knowledge;
     private final AgentNodeService agentNodes;
+    private TabulaMetrics metrics;
+
+    @Autowired(required = false)
+    public void setMetrics(TabulaMetrics metrics) {
+        this.metrics = metrics;
+    }
 
     public RuntimeSessionService(JdbcTemplate sql, PlatformTransactionManager manager, PortfolioService portfolios,
                                  SavedCanvasPreparationService preparation, EditorVersionService versions,
@@ -319,11 +326,17 @@ public class RuntimeSessionService {
         ProjectNluDtos.Stored stored = nluLibraries == null
                 ? new ProjectNluDtos.Stored(0, new ProjectNluDtos.Library(List.of(), List.of()))
                 : nluLibraries.read(actor, projectId);
+        long startedAt = System.nanoTime();
         try {
             Recognition rec = nluClassifier.classify(projectId, text, stored.library(), stored.revision());
             if (aiSettings != null) {
                 var settings = aiSettings.readInternal(projectId);
                 rec = ProjectAiSettingsService.applyConfidenceThreshold(rec, settings.nluMinConfidence());
+            }
+            if (metrics != null) {
+                boolean matched = rec != null && rec.intent() != null && !rec.intent().isBlank();
+                String provider = rec != null && rec.provider() != null ? rec.provider() : nluClassifier.providerName();
+                metrics.recordNluTurn(provider, matched, System.nanoTime() - startedAt);
             }
             return rec;
         } catch (NluUnavailableException ex) {

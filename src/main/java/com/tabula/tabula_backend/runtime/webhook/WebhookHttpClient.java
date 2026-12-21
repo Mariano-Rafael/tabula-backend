@@ -1,5 +1,6 @@
 package com.tabula.tabula_backend.runtime.webhook;
 
+import com.tabula.tabula_backend.runtime.observability.TabulaMetrics;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -15,6 +16,7 @@ import java.util.Map;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /**
@@ -28,6 +30,12 @@ public class WebhookHttpClient implements WebhookExecutor {
     private static final Set<String> BLOCKED_HEADERS = Set.of("host", "content-length", "transfer-encoding", "connection", "upgrade");
 
     private final HttpClient http;
+    private TabulaMetrics metrics;
+
+    @Autowired(required = false)
+    public void setMetrics(TabulaMetrics metrics) {
+        this.metrics = metrics;
+    }
 
     public WebhookHttpClient() {
         this.http = HttpClient.newBuilder()
@@ -62,8 +70,10 @@ public class WebhookHttpClient implements WebhookExecutor {
         if (host == null || host.isBlank()) {
             return new Response(0, "", "Host inválido na URL.");
         }
+        long startedAt = System.nanoTime();
         if (!isSafePublicHost(host)) {
             log.warn("Blocked SSRF webhook attempt to host={}", host);
+            if (metrics != null) metrics.recordWebhookCall(method, "blocked", System.nanoTime() - startedAt);
             return new Response(0, "", "Destino bloqueado por política de segurança (rede interna/privada).");
         }
 
@@ -96,13 +106,20 @@ public class WebhookHttpClient implements WebhookExecutor {
 
             HttpResponse<InputStream> resp = http.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
             String bodyText = readBounded(resp.body(), MAX_RESPONSE_BYTES);
+            if (metrics != null) {
+                String status = resp.statusCode() >= 200 && resp.statusCode() < 400 ? "ok" : "http_error";
+                metrics.recordWebhookCall(method, status, System.nanoTime() - startedAt);
+            }
             return new Response(resp.statusCode(), bodyText, null);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
+            if (metrics != null) metrics.recordWebhookCall(method, "error", System.nanoTime() - startedAt);
             return new Response(0, "", "Requisição interrompida.");
         } catch (IOException ex) {
+            if (metrics != null) metrics.recordWebhookCall(method, "error", System.nanoTime() - startedAt);
             return new Response(0, "", "Falha de conexão com o webhook: " + ex.getClass().getSimpleName());
         } catch (IllegalArgumentException ex) {
+            if (metrics != null) metrics.recordWebhookCall(method, "error", System.nanoTime() - startedAt);
             return new Response(0, "", "Cabeçalho ou parâmetro HTTP inválido.");
         }
     }
